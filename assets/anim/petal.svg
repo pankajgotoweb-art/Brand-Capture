@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" width="24" height="24">
+<!-- Sakura petal, static (animated by app code). Pink gradient top light -> bottom sakura. -->
+<defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFC1DA"/><stop offset="1" stop-color="#FF7EB6"/></linearGradient></defs>
+<path d="M12 22 C5 18 2.5 10 6.5 4.2 C8.5 2.2 10.8 3 12 6.2 C13.2 3 15.5 2.2 17.5 4.2 C21.5 10 19 18 12 22 Z" fill="url(#pg)" stroke="#F0609F" stroke-width="0.9" stroke-linejoin="round"/><path d="M12 20 L12 10.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="0.9" stroke-linecap="round"/>
+</svg>

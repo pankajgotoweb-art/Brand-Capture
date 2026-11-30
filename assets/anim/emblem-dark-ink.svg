@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<!-- Original Brand Capture tactical emblem: viewfinder brackets, rank chevron, target diamond. Static. -->
+<g fill="none" stroke="#1E2738" stroke-width="5.5" stroke-linecap="square" stroke-linejoin="miter">
+<path d="M6 20 V6 H20"/><path d="M44 6 H58 V20"/><path d="M58 44 V58 H44"/><path d="M20 58 H6 V44"/>
+</g>
+<path d="M21 25 L32 16 L43 25" fill="none" stroke="#1E2738" stroke-width="5" stroke-linejoin="miter" stroke-linecap="butt"/>
+<polygon points="32,29 42,39 32,49 22,39" fill="#F5C518" stroke="#1E2738" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="32" cy="39" r="2.6" fill="#1E2738"/>
+</svg>

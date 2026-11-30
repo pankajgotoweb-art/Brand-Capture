@@ -11,7 +11,13 @@ Brand Capture is a Windows desktop tool that searches Amazon by brand or keyword
 - Per-keyword Excel workbooks
 - Pause, resume and stop controls
 - CAPTCHA hand-off: solve the challenge in the browser, then continue
-- Responsive, resizable UI with dark and light themes
+- Responsive, resizable UI (drag the section dividers; View → Reset layout)
+- Themes: Tactical Slate (dark) and Field (light), or follow Windows (System); toggle in the header or Ctrl+Shift+T
+- Anime-inspired touches: Kitsu, the original fox-spirit mascot that reacts to the run state; sakura header petals; a sparkle on completion
+- Backdrop art behind the log panel: the default Kitsu operator, any image of your own (Settings → Appearance), or none
+- View → Reduce motion; animations pause automatically while the window is minimised or being resized
+- Keyboard shortcuts (Help → Keyboard shortcuts), tray notification when a run finishes, and progress shown in the window title
+- Single instance, crash log and per-run logs in `%LOCALAPPDATA%\BrandCapture\logs`
 - One-click Windows installer
 - Automatic updates
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 120 8" width="120" height="8">
+<!-- Hazard stripe, 45deg, period 15 px (120 = 8 periods) so it tiles horizontally. -->
+<rect width="120" height="8" fill="#F5C518"/>
+<g fill="#151B26"><polygon points="0,0.5 0.5,0 0,0"/><polygon points="0,8 7.5,8 15.5,0 8,0"/><polygon points="15,8 22.5,8 30.5,0 23,0"/><polygon points="30,8 37.5,8 45.5,0 38,0"/><polygon points="45,8 52.5,8 60.5,0 53,0"/><polygon points="60,8 67.5,8 75.5,0 68,0"/><polygon points="75,8 82.5,8 90.5,0 83,0"/><polygon points="90,8 97.5,8 105.5,0 98,0"/><polygon points="105,8 112.5,8 120,0.5 120,0 113,0"/><polygon points="120,8 120,8 120,8"/></g>
+</svg>
