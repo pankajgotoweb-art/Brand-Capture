@@ -57,6 +57,9 @@ SINGLE_INSTANCE_NAME = "eComSARAL.BrandCapture.single"
 THEME_MODES = ("System", "Dark", "Light")
 RUN_LOGS_KEEP = 30
 CRASH_LOG_MAX = 1024 * 1024
+CRASH_REPEAT_SECONDS = 5.0  # the same traceback is not logged / shown again within this window
+BACKDROP_MAX_PX = 1600  # custom raster backdrops are decoded downscaled to at most this long side
+FORCE_QUIT_AFTER_MS = 30000  # offer "Force quit" if a requested stop has not finished by then
 
 # Global switch read by every paint/animation helper. Set from View -> Reduce motion.
 REDUCE_MOTION = False
@@ -1447,6 +1450,7 @@ class BackdropCard(QFrame):
         self.opacity_pct: int | None = None  # None -> theme default (22 % dark / 14 % light)
         self.side = "right"
         self._sprite: SvgSprite | None = None
+        self._built = False
         self._image: Any = None
         self._cache: QPixmap | None = None
         self._cache_key: tuple[int, int] | None = None
@@ -1461,9 +1465,25 @@ class BackdropCard(QFrame):
 
     # -- configuration ------------------------------------------------------
     def configure(self, mode: str, path: str = "", opacity_pct: int | None = None, side: str = "right") -> bool:
-        """Returns False when a custom image could not be loaded (the backdrop is then switched off)."""
-        from PySide6.QtGui import QImage
-        self.mode, self.path, self.opacity_pct, self.side = mode, path, opacity_pct, side
+        """Returns False when a custom image could not be loaded (the backdrop is then switched off).
+
+        The art is rebuilt only when the mode or path changes; opacity / side changes are repaint-only."""
+        from PySide6.QtGui import QImageReader
+        rebuild = (not self._built) or mode != self.mode or path != self.path
+        self.opacity_pct, self.side = opacity_pct, side
+        if not rebuild:
+            self.update()
+            return True
+        self._built = True
+        self.mode, self.path = mode, path
+        old = self._sprite
+        if old is not None:  # stop the old animation for good: no orphan sprite keeps ticking at 10 fps
+            old.set_playing(False)
+            try:
+                old.changed.disconnect(self._on_sprite)
+            except (TypeError, RuntimeError):
+                pass
+            old.deleteLater()
         self._sprite, self._image, self._cache, self._cache_key = None, None, None, None
         ok = True
         if mode == "default":
@@ -1474,7 +1494,12 @@ class BackdropCard(QFrame):
                 sp = SvgSprite(path, self, fps=10)
                 self._sprite, ok = (sp, True) if sp.valid else (None, False)
             else:
-                img = QImage(path)
+                rd = QImageReader(path)
+                sz = rd.size()
+                if sz.isValid() and max(sz.width(), sz.height()) > BACKDROP_MAX_PX:  # huge image: decode downscaled
+                    k = BACKDROP_MAX_PX / max(sz.width(), sz.height())
+                    rd.setScaledSize(QSize(max(1, round(sz.width() * k)), max(1, round(sz.height() * k))))
+                img = rd.read()
                 self._image, ok = (img, True) if not img.isNull() else (None, False)
         if self._sprite is not None:
             self._sprite.changed.connect(self._on_sprite)
@@ -1635,6 +1660,7 @@ class CrashReporter(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.count = 0
+        self._seen: dict[int, float] = {}  # traceback hash -> time it was last written
 
     def install(self) -> None:
         sys.excepthook = self._hook
@@ -1654,8 +1680,16 @@ class CrashReporter(QObject):
         text = "".join(traceback.format_exception(et, ev, tb))
         if where:
             text = f"[{where}]\n{text}"
-        self._write(text)
         self.count += 1
+        now = time.monotonic()
+        key = hash(text)
+        last = self._seen.get(key)
+        if last is not None and now - last < CRASH_REPEAT_SECONDS:
+            return  # the same traceback again (e.g. a paintEvent failing every frame): neither logged nor shown
+        if len(self._seen) > 64:
+            self._seen = {k: t for k, t in self._seen.items() if now - t < CRASH_REPEAT_SECONDS}
+        self._seen[key] = now
+        self._write(text)
         try:
             self.crashed.emit(f"{et.__name__}: {ev}")
         except Exception:
@@ -1674,6 +1708,24 @@ class CrashReporter(QObject):
                     where=f"thread {getattr(args.thread, 'name', '?')}")
 
 
+class _DownloadDialog(QProgressDialog):
+    """Update download progress. Esc / the close button must not hide it while the download is still running."""
+
+    def __init__(self, *a: Any, **k: Any) -> None:
+        super().__init__(*a, **k)
+        self.allow_close = False
+
+    def reject(self) -> None:  # noqa: D401 - Esc
+        if self.allow_close:
+            super().reject()
+
+    def closeEvent(self, event: Any) -> None:  # noqa: N802
+        if self.allow_close:
+            super().closeEvent(event)
+        else:
+            event.ignore()
+
+
 class SingleInstance(QObject):
     """QLocalServer-based single-instance guard. A second launch sends 'show' to the first and exits."""
 
@@ -1684,23 +1736,34 @@ class SingleInstance(QObject):
         self.name = name
         self.server: QLocalServer | None = None
 
+    def _ping(self, attempts: int = 3, timeout_ms: int = 500) -> bool:
+        """Ask a running instance to show itself. True if one answered (retried: it may just be busy)."""
+        for _ in range(attempts):
+            sock = QLocalSocket()
+            sock.connectToServer(self.name)
+            if sock.waitForConnected(timeout_ms):
+                sock.write(b"show")
+                sock.flush()
+                sock.waitForBytesWritten(500)
+                sock.disconnectFromServer()
+                return True
+            sock.abort()
+        return False
+
     def claim(self) -> bool:
         """True if this process is (now) the primary instance; False if another one answered."""
-        sock = QLocalSocket()
-        sock.connectToServer(self.name)
-        if sock.waitForConnected(300):
-            sock.write(b"show")
-            sock.flush()
-            sock.waitForBytesWritten(500)
-            sock.disconnectFromServer()
+        if self._ping():
             return False
         server = QLocalServer(self)
         server.setSocketOptions(QLocalServer.UserAccessOption)
         if not server.listen(self.name):
+            if self._ping():  # an instance that was slow to answer owns the name: do not steal it
+                server.deleteLater()
+                return False
             QLocalServer.removeServer(self.name)  # stale socket from a crashed run
             if not server.listen(self.name):
                 server.deleteLater()
-                return True  # run anyway without the guard
+                return True  # both listening and connecting failed: run anyway without the guard
         server.newConnection.connect(self._on_connection)
         self.server = server
         return True
@@ -1815,10 +1878,21 @@ class MainWindow(QMainWindow):
         self.stopping = False
         self.captcha_waiting = False
         self.close_after_run = False
+        self._worker_dead_since: float | None = None  # watchdog: when the worker thread was first seen dead
+        self._session_ending = False
+        self._force_prompt_open = False
+        self._force_timer = QTimer(self)  # offers "Force quit" if a requested stop never completes
+        self._force_timer.setSingleShot(True)
+        self._force_timer.setInterval(FORCE_QUIT_AFTER_MS)
+        self._force_timer.timeout.connect(self._on_force_timer)
+        self._verified_installer: tuple[str, str] | None = None  # (version, path) of a downloaded + verified installer
+        self._dl_version = ""
+        self._manual_check_pending = False
 
         self.start_time = 0.0
         self.end_time: float | None = None
         self.pause_started = 0.0
+        self.captcha_started = 0.0
         self.paused_total = 0.0
         self.last_percent = 0.0
         self.warning_count = 0
@@ -1849,6 +1923,11 @@ class MainWindow(QMainWindow):
         self._backdrop_loading = True
         self._backdrop_opacity_set = False
         self._backdrop_path = ""
+        self._backdrop_prev = 0  # last applied combo index (restored when the file dialog is cancelled)
+        self._bd_save_timer = QTimer(self)  # debounced save for keyboard / wheel slider changes
+        self._bd_save_timer.setSingleShot(True)
+        self._bd_save_timer.setInterval(400)
+        self._bd_save_timer.timeout.connect(self._persist_backdrop)
         self._fade_overlay: QLabel | None = None
         self._crash_dialog_open = False
         self.suppress_crash_dialog = False
@@ -1888,8 +1967,12 @@ class MainWindow(QMainWindow):
             pass
 
         self._crash = CrashReporter(self)
-        self._crash.crashed.connect(self._on_crash)
+        self._crash.crashed.connect(self._on_crash, Qt.QueuedConnection)  # never run the dialog inside the excepthook
         self._crash.install()
+        try:  # Windows logoff / shutdown: never let a running scrape veto it
+            QGuiApplication.instance().commitDataRequest.connect(self._on_commit_data)
+        except Exception:
+            pass
 
         self.tick_timer = QTimer(self)
         self.tick_timer.setInterval(500)
@@ -2406,6 +2489,7 @@ class MainWindow(QMainWindow):
         self._backdrop_loading = False
         self.backdrop_combo.currentIndexChanged.connect(self._on_backdrop_mode)
         self.backdrop_slider.valueChanged.connect(self._on_backdrop_changed)
+        self.backdrop_slider.sliderReleased.connect(self._persist_backdrop)
         self.backdrop_pos.currentIndexChanged.connect(self._on_backdrop_changed)
 
         # Preferences
@@ -2779,18 +2863,19 @@ class MainWindow(QMainWindow):
     def _restore_layout(self) -> None:
         s = self.qsettings
         geo = s.value("geometry")
-        if geo:
-            try:
-                self.restoreGeometry(geo)
-            except Exception:
-                geo = None
-        if not geo:
+        try:
+            geo_ok = bool(geo) and bool(self.restoreGeometry(geo))
+        except Exception:
+            geo_ok = False
+        if not geo_ok:
             self.resize(1280, 840)
         hs, vs = s.value("splitterH"), s.value("splitterV")
         ok = False
         try:
             if hs and vs:
-                ok = bool(self.hsplit.restoreState(hs)) and bool(self.vsplit.restoreState(vs))
+                h_ok = bool(self.hsplit.restoreState(hs))
+                v_ok = bool(self.vsplit.restoreState(vs))
+                ok = h_ok and v_ok  # if either failed, _layout_saved stays False -> BOTH reset to defaults on first show
         except Exception:
             ok = False
         self.hsplit.setHandleWidth(6)
@@ -2808,6 +2893,7 @@ class MainWindow(QMainWindow):
         s.setValue("splitterV", self.vsplit.saveState())
         s.setValue("themeMode", self._theme_mode)
         s.setValue("reduceMotion", REDUCE_MOTION)
+        self._persist_backdrop()
 
     # ------------------------------------------------------------------ bridge
     def _connect_bridge(self) -> None:
@@ -2990,7 +3076,7 @@ class MainWindow(QMainWindow):
         self.backdrop_pos.setCurrentIndex(1 if str(q.value("backdropPos", "right")) == "left" else 0)
         self.backdrop_value.setText(f"{self.backdrop_slider.value()}%")
 
-    def _apply_backdrop(self) -> None:
+    def _apply_backdrop(self, persist: bool = True) -> None:
         mode = ("default", "custom", "none")[self.backdrop_combo.currentIndex()]
         pct = self.backdrop_slider.value() if self._backdrop_opacity_set else None
         side = "left" if self.backdrop_pos.currentIndex() == 1 else "right"
@@ -3002,13 +3088,20 @@ class MainWindow(QMainWindow):
             mode = "none"
         self.backdrop_slider.setEnabled(mode != "none")
         self.backdrop_pos.setEnabled(mode != "none")
-        if not self._backdrop_loading:
-            q = self.qsettings
-            q.setValue("backdropMode", mode)
-            q.setValue("backdropPath", self._backdrop_path)
-            q.setValue("backdropPos", side)
-            if self._backdrop_opacity_set:
-                q.setValue("backdropOpacity", self.backdrop_slider.value())
+        self._backdrop_prev = self.backdrop_combo.currentIndex()
+        if persist:
+            self._persist_backdrop()
+
+    def _persist_backdrop(self) -> None:
+        if self._backdrop_loading:
+            return
+        self._bd_save_timer.stop()
+        q = self.qsettings
+        q.setValue("backdropMode", ("default", "custom", "none")[self.backdrop_combo.currentIndex()])
+        q.setValue("backdropPath", self._backdrop_path)
+        q.setValue("backdropPos", "left" if self.backdrop_pos.currentIndex() == 1 else "right")
+        if self._backdrop_opacity_set:
+            q.setValue("backdropOpacity", self.backdrop_slider.value())
 
     def _on_backdrop_mode(self, index: int) -> None:
         if self._backdrop_loading:
@@ -3017,10 +3110,11 @@ class MainWindow(QMainWindow):
             start = os.path.dirname(self._backdrop_path) if self._backdrop_path else str(Path.home())
             path, _ = QFileDialog.getOpenFileName(
                 self, "Choose backdrop image", start, "Images (*.png *.jpg *.jpeg *.webp *.svg);;All files (*.*)")
-            if not path:
+            if not path:  # cancelled: go back to whatever was active before, not to "Default"
                 self.backdrop_combo.blockSignals(True)
-                self.backdrop_combo.setCurrentIndex(0)
+                self.backdrop_combo.setCurrentIndex(self._backdrop_prev)
                 self.backdrop_combo.blockSignals(False)
+                return
             else:
                 self._backdrop_path = path
         self._apply_backdrop()
@@ -3028,10 +3122,13 @@ class MainWindow(QMainWindow):
     def _on_backdrop_changed(self, *_: Any) -> None:
         if self._backdrop_loading:
             return
-        if self.sender() is self.backdrop_slider:
+        is_slider = self.sender() is self.backdrop_slider
+        if is_slider:
             self._backdrop_opacity_set = True
         self.backdrop_value.setText(f"{self.backdrop_slider.value()}%")
-        self._apply_backdrop()
+        self._apply_backdrop(persist=not is_slider)
+        if is_slider and not self.backdrop_slider.isSliderDown():
+            self._bd_save_timer.start()  # keyboard / wheel: save shortly after the last change
 
     def set_backdrop(self, mode: str, path: str = "") -> None:
         """Programmatic API (used by tests): mode is default / custom / none."""
@@ -3059,8 +3156,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing output folder", "Choose an output folder.")
             return None
         try:
+            outdir = os.path.abspath(os.path.expanduser(outdir))
             os.makedirs(outdir, exist_ok=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "Output folder error", f"Cannot use this output folder:\n{exc}")
             return None
         return {
@@ -3078,7 +3176,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- buttons
     def _sync_buttons(self) -> None:
-        can_pause = self.working and not self.paused and not self.stopping
+        can_pause = self.working and not self.paused and not self.stopping and not self.captcha_waiting
         can_resume = self.working and (self.paused or self.captcha_waiting) and not self.stopping
         self.start_button.setEnabled(not self.working)
         self.pause_button.setEnabled(can_pause)
@@ -3114,44 +3212,62 @@ class MainWindow(QMainWindow):
             self.settings_button.setChecked(False)
             self._toggle_settings_panel()
 
-        self.cancel_event = threading.Event()
-        self.resume_event = threading.Event()
-        self.pause_event = threading.Event()
-        self.last_config = config
-        self.working = True
-        self.paused = False
-        self.stopping = False
-        self.captcha_waiting = False
-        self.start_time = time.time()
-        self.end_time = None
-        self.paused_total = 0.0
-        self.last_percent = 0.0
-        self.warning_count = 0
-        self.error_count = 0
-        self._update_counter()
-        self._clear_box("err")
+        try:
+            self.cancel_event = threading.Event()
+            self.resume_event = threading.Event()
+            self.pause_event = threading.Event()
+            self.last_config = config
+            self.close_after_run = False
+            self._worker_dead_since = None
+            self.working = True
+            self.paused = False
+            self.stopping = False
+            self.captcha_waiting = False
+            self.captcha_started = 0.0
+            self.start_time = time.time()
+            self.end_time = None
+            self.paused_total = 0.0
+            self.last_percent = 0.0
+            self.warning_count = 0
+            self.error_count = 0
+            self._update_counter()
+            self._clear_box("err")
 
-        self._final_mascot = "idle"
-        self.products_lbl.setValue(0, animate=False)
-        self.variations_lbl.setValue(0, animate=False)
-        self.rejected_lbl.setValue(0, animate=False)
-        self.elapsed_lbl.setText("00:00:00")
-        self.eta_lbl.setText("ETA calculating…")
-        self.progress_bar.setValue(0)
-        self.percent_lbl.setText("0%")
-        self.stage_lbl.setText("Starting")
-        self.message_lbl.setText("Starting browser…")
-        self._update_steps(-1)
-        self._summary_placeholder("Run in progress — the summary will appear here when it finishes.")
-        self.tabs.setCurrentIndex(0)
-        self._set_status("Running", "running")
-        self._update_title()
-        self._lock_settings(True)
-        self._sync_buttons()
-        self._write_log("Run started. The browser will open in a separate window unless headless mode is selected.", "info")
+            self._final_mascot = "idle"
+            self.products_lbl.setValue(0, animate=False)
+            self.variations_lbl.setValue(0, animate=False)
+            self.rejected_lbl.setValue(0, animate=False)
+            self.elapsed_lbl.setText("00:00:00")
+            self.eta_lbl.setText("ETA calculating…")
+            self.progress_bar.setValue(0)
+            self.percent_lbl.setText("0%")
+            self.stage_lbl.setText("Starting")
+            self.message_lbl.setText("Starting browser…")
+            self._update_steps(-1)
+            self._summary_placeholder("Run in progress — the summary will appear here when it finishes.")
+            self.tabs.setCurrentIndex(0)
+            self._set_status("Running", "running")
+            self._update_title()
+            self._lock_settings(True)
+            self._sync_buttons()
+            self._write_log("Run started. The browser will open in a separate window unless headless mode is selected.", "info")
 
-        self.worker = threading.Thread(target=self._worker_main, args=(config,), daemon=True)
-        self.worker.start()
+            self.worker = threading.Thread(target=self._worker_main, args=(config,), daemon=True)
+            self.worker.start()
+        except Exception:
+            # Setup failed half-way: never leave the UI locked in a "running" state with no worker.
+            self.working = False
+            self.paused = False
+            self.stopping = False
+            self.captcha_waiting = False
+            try:
+                self._report_exc("start run")
+                self._lock_settings(False)
+                self._sync_buttons()
+                self._set_status("Error", "error")
+                self._update_title()
+            except Exception:
+                pass
 
     def _worker_main(self, config: dict[str, Any]) -> None:
         """Runs on the worker thread. Only emits signals; never touches widgets."""
@@ -3189,12 +3305,19 @@ class MainWindow(QMainWindow):
             scraper.delay = delay_with_pause  # type: ignore[method-assign]
             summary = scraper.run(config["pages"])
             bridge.done.emit(summary)
-        except Exception as exc:
-            bridge.error.emit(str(exc), traceback.format_exc())
+        except BaseException as exc:  # incl. SystemExit / KeyboardInterrupt: the thread must always report back
+            bridge.error.emit(str(exc) or exc.__class__.__name__, traceback.format_exc())
+
+    def _report_exc(self, where: str) -> None:
+        """Send the exception being handled to the crash reporter (log + one non-blocking dialog)."""
+        try:
+            self._crash.report(*sys.exc_info(), where=where)
+        except Exception:
+            pass
 
     def _pause_run(self) -> None:
-        if not self.working or self.paused or self.stopping:
-            return
+        if not self.working or self.paused or self.stopping or self.captcha_waiting:
+            return  # (pausing while a CAPTCHA is open makes no sense: use Resume once it is solved)
         self.paused = True
         self.pause_started = time.time()
         self.pause_event.set()
@@ -3207,6 +3330,7 @@ class MainWindow(QMainWindow):
         if not self.working or self.stopping:
             return
         if self.captcha_waiting:
+            self._end_captcha_wait()
             self.captcha_waiting = False
             self.resume_event.set()
             self._write_log("Resume requested. Checking whether the CAPTCHA has cleared…", "info")
@@ -3233,9 +3357,11 @@ class MainWindow(QMainWindow):
         if self.paused:
             self.paused = False
             self.paused_total += time.time() - self.pause_started
+        self._end_captcha_wait()
         self.cancel_event.set()
         self.resume_event.set()
         self.pause_event.clear()
+        self._force_timer.start()
         self._set_status("Stopping…", "warn")
         self.stage_lbl.setText("Stopping")
         self.message_lbl.setText("Stop requested; waiting for the current browser action to finish…")
@@ -3245,6 +3371,8 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------------- events
     def _on_captcha(self, msg: str) -> None:
         if self.working and not self.stopping:
+            if not self.captcha_waiting and not self.paused:  # (paused time is already excluded)
+                self.captcha_started = time.time()
             self.captcha_waiting = True
             self._set_status("CAPTCHA required", "warn")
             self.message_lbl.setText("CAPTCHA detected — solve it in the browser window, then click Resume.")
@@ -3299,7 +3427,15 @@ class MainWindow(QMainWindow):
             return 0.0
         now = self.end_time if self.end_time is not None else time.time()
         paused_now = (now - self.pause_started) if self.paused else 0.0
+        if self.captcha_waiting and self.captcha_started:  # time spent waiting for the user to solve a CAPTCHA
+            paused_now += now - self.captcha_started
         return max(0.0, now - self.start_time - self.paused_total - paused_now)
+
+    def _end_captcha_wait(self) -> None:
+        """Move the CAPTCHA wait that is in progress (if any) into paused_total."""
+        if self.captcha_started:
+            self.paused_total += time.time() - self.captcha_started
+            self.captcha_started = 0.0
 
     @staticmethod
     def _clock(seconds: float) -> str:
@@ -3316,13 +3452,29 @@ class MainWindow(QMainWindow):
             return f"{minutes}m {secs:02d}s"
         return f"{secs}s"
 
+    def _check_worker_alive(self) -> None:
+        """Watchdog: a worker thread that died without emitting done/error must not leave the UI locked."""
+        w = self.worker
+        if not self.working or w is None or w.is_alive():
+            self._worker_dead_since = None
+            return
+        now = time.monotonic()
+        if self._worker_dead_since is None:  # grace period: its final done/error signal may still be queued
+            self._worker_dead_since = now
+        elif now - self._worker_dead_since >= 1.0:
+            self._worker_dead_since = None
+            self._on_error("The scraping engine stopped unexpectedly.", "The worker thread exited without a result.")
+
     def _tick(self) -> None:
+        self._check_worker_alive()
         if not self.working or self.isMinimized() or not self.isVisible():
             return
         elapsed = self._elapsed()
         self.elapsed_lbl.setText(self._clock(elapsed))
         if self.paused:
             self.eta_lbl.setText("Paused")
+        elif self.captcha_waiting and not self.stopping:
+            self.eta_lbl.setText("Waiting for CAPTCHA")
         elif self.last_percent >= 5:
             remaining = elapsed * (100 - self.last_percent) / self.last_percent
             self.eta_lbl.setText(f"ETA ≈ {self._human(remaining)}")
@@ -3434,82 +3586,96 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- finish
     def _finish_run(self, summary: dict[str, Any]) -> None:
+        if not self.working:  # e.g. a late done/error after the watchdog already ended the run
+            return
         if self.paused:
             self.paused_total += time.time() - self.pause_started
+        self._end_captcha_wait()
         self.end_time = time.time()
         self.working = False
         self.paused = False
         self.stopping = False
         self.captcha_waiting = False
+        self._force_timer.stop()
         self.pause_event.clear()
         self._lock_settings(False)
         self._sync_buttons()
 
         elapsed = self._elapsed()
-        self.elapsed_lbl.setText(self._clock(elapsed))
-        self.products_lbl.setValue(int(summary.get("products", 0) or 0))
-        self.variations_lbl.setValue(int(summary.get("variations", 0) or 0))
-        self.rejected_lbl.setValue(int(summary.get("rejected", 0) or 0))
         status = summary.get("status", "error")
         self._final_mascot = {"complete": "success", "cancelled": "idle", "no_products": "error"}.get(status, "error")
+        try:  # presentation only: a bad summary must not skip the visuals refresh / run log / close-after-run below
+            self.elapsed_lbl.setText(self._clock(elapsed))
+            self.products_lbl.setValue(int(summary.get("products", 0) or 0))
+            self.variations_lbl.setValue(int(summary.get("variations", 0) or 0))
+            self.rejected_lbl.setValue(int(summary.get("rejected", 0) or 0))
 
-        if status == "complete":
-            self._set_status("Completed", "ok")
-            self.stage_lbl.setText("Complete")
-            self.message_lbl.setText("Completed successfully.")
-            self.progress_bar.setValue(1000)
-            self.percent_lbl.setText("100%")
-            self.eta_lbl.setText("Finished")
-            self._update_steps(len(STEPS), all_done=True)
-            self._write_log("Run completed successfully.", "success")
-            self.status_badge.pulse_once()
-        elif status == "cancelled":
-            self._set_status("Stopped", "warn")
-            self.stage_lbl.setText("Stopped")
-            self.message_lbl.setText("Run stopped. Any available partial results have been saved.")
-            self.eta_lbl.setText("Stopped")
-            self._write_log("Run stopped; partial output may be available in the output folder.", "warning")
-        elif status == "no_products":
-            self._set_status("No products", "warn")
-            self.stage_lbl.setText("No products")
-            self.message_lbl.setText("No products were found. Check the search phrase and diagnostic HTML.")
-            self.eta_lbl.setText("Finished")
-            self._write_log("No products found.", "warning")
-        else:
-            self._set_status("Error", "error")
-            self.stage_lbl.setText("Error")
-            self.message_lbl.setText("Run ended with an error. Review the Errors & warnings tab.")
-            self.eta_lbl.setText("Stopped")
+            if status == "complete":
+                self._set_status("Completed", "ok")
+                self.stage_lbl.setText("Complete")
+                self.message_lbl.setText("Completed successfully.")
+                self.progress_bar.setValue(1000)
+                self.percent_lbl.setText("100%")
+                self.eta_lbl.setText("Finished")
+                self._update_steps(len(STEPS), all_done=True)
+                self._write_log("Run completed successfully.", "success")
+                self.status_badge.pulse_once()
+            elif status == "cancelled":
+                self._set_status("Stopped", "warn")
+                self.stage_lbl.setText("Stopped")
+                self.message_lbl.setText("Run stopped. Any available partial results have been saved.")
+                self.eta_lbl.setText("Stopped")
+                self._write_log("Run stopped; partial output may be available in the output folder.", "warning")
+            elif status == "no_products":
+                self._set_status("No products", "warn")
+                self.stage_lbl.setText("No products")
+                self.message_lbl.setText("No products were found. Check the search phrase and diagnostic HTML.")
+                self.eta_lbl.setText("Finished")
+                self._write_log("No products found.", "warning")
+            else:
+                self._set_status("Error", "error")
+                self.stage_lbl.setText("Error")
+                self.message_lbl.setText("Run ended with an error. Review the Errors & warnings tab.")
+                self.eta_lbl.setText("Stopped")
 
-        output_files = summary.get("output_files", [])
-        if output_files:
-            for item in output_files:
-                fpath = item.get("file", "")
-                kw = item.get("keyword", "")
-                if fpath:
-                    self._write_log(f"Workbook for '{kw}': {fpath}", "success")
-        else:
-            if summary.get("products_file"):
-                self._write_log(f"Products workbook: {summary['products_file']}", "success")
-            if summary.get("variations_file"):
-                self._write_log(f"Variations workbook: {summary['variations_file']}", "success")
+            output_files = summary.get("output_files", [])
+            if output_files:
+                for item in output_files:
+                    fpath = item.get("file", "")
+                    kw = item.get("keyword", "")
+                    if fpath:
+                        self._write_log(f"Workbook for '{kw}': {fpath}", "success")
+            else:
+                if summary.get("products_file"):
+                    self._write_log(f"Products workbook: {summary['products_file']}", "success")
+                if summary.get("variations_file"):
+                    self._write_log(f"Variations workbook: {summary['variations_file']}", "success")
 
-        self._show_summary(summary, elapsed)
-        if status != "error":
-            self.tabs.setCurrentIndex(2)
-        self._refresh_run_visuals()
-        self._save_run_log(summary)
-        if status == "complete":
-            self._play_sparkle()
-            self._notify_attention(
-                f"Run completed — {summary.get('products', 0)} products, {summary.get('variations', 0)} variation rows")
-        elif status in ("error", "no_products"):
-            self._notify_attention("Run ended with an error." if status == "error" else "No products were found.",
-                                   tray=False)
-            if status == "error":
-                self._update_taskbar(error=True)
-        if self.close_after_run:
-            QTimer.singleShot(200, self.close)
+            self._show_summary(summary, elapsed)
+            if status != "error":
+                self.tabs.setCurrentIndex(2)
+        except Exception:
+            self._report_exc("finish run")
+        try:
+            self._refresh_run_visuals()
+        except Exception:
+            self._report_exc("finish run (visuals)")
+        try:
+            self._save_run_log(summary)
+            if status == "complete":
+                self._play_sparkle()
+                self._notify_attention(
+                    f"Run completed — {summary.get('products', 0)} products, {summary.get('variations', 0)} variation rows")
+            elif status in ("error", "no_products"):
+                self._notify_attention("Run ended with an error." if status == "error" else "No products were found.",
+                                       tray=False)
+                if status == "error":
+                    self._update_taskbar(error=True)
+        except Exception:
+            self._report_exc("finish run (notify)")
+        finally:
+            if self.close_after_run:
+                QTimer.singleShot(200, self.close)
 
     # ---------------------------------------------------------------- summary
     def _clear_summary(self) -> None:
@@ -3689,31 +3855,108 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ close
     def closeEvent(self, event: Any) -> None:  # noqa: N802
-        if self.working:
+        if self.working and not self._session_ending:
+            if self.stopping:  # a stop is already pending
+                if self.close_after_run:
+                    # second close while "stop then close" is pending: the worker may be hung
+                    if self._confirm_force_quit():
+                        self._force_quit()
+                    event.ignore()
+                    return
+                # user pressed Stop earlier, now closes: default to the safe option (close once stopped)
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Question)
+                box.setWindowTitle("Scraper is stopping")
+                box.setText("The scraper is finishing its current step and saving partial results.")
+                close_btn = box.addButton("Close when stopped", QMessageBox.AcceptRole)
+                force_btn = box.addButton("Force quit now", QMessageBox.DestructiveRole)
+                box.addButton(QMessageBox.Cancel)
+                box.setDefaultButton(close_btn)
+                box.exec()
+                clicked = box.clickedButton()
+                if not self.working:  # run ended while the dialog was open: close normally
+                    QTimer.singleShot(0, self.close)
+                elif clicked is close_btn:
+                    self.close_after_run = True
+                    self._set_status("Stopping before close…", "warn")
+                elif clicked is force_btn and self._confirm_force_quit():
+                    self._force_quit()
+                event.ignore()
+                return
             answer = QMessageBox.question(
                 self, "Scraper is running",
                 "Cancel the current run and close the application after it stops?")
-            if answer == QMessageBox.Yes:
-                self.close_after_run = True
-                self.stopping = True
-                if self.paused:
-                    self.paused = False
-                    self.paused_total += time.time() - self.pause_started
-                self.cancel_event.set()
-                self.resume_event.set()
-                self.pause_event.clear()
-                self._set_status("Stopping before close…", "warn")
-                self._sync_buttons()
-            event.ignore()
-            return
+            if self.working:
+                if answer == QMessageBox.Yes and not self.stopping:
+                    self.close_after_run = True
+                    self.stopping = True
+                    if self.paused:
+                        self.paused = False
+                        self.paused_total += time.time() - self.pause_started
+                    self._end_captcha_wait()
+                    self.cancel_event.set()
+                    self.resume_event.set()
+                    self.pause_event.clear()
+                    self._force_timer.start()
+                    self._set_status("Stopping before close…", "warn")
+                    self._sync_buttons()
+                event.ignore()
+                return
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            # the run finished while the question was open and the user said Yes: close normally
+        self._release_resources()
+        event.accept()
+
+    def _release_resources(self) -> None:
+        """Save state and release everything that must not outlive the window (also used before an update restart)."""
         self._save_settings()
         self._save_layout()
+        for t in (self._force_timer, self._bd_save_timer):
+            t.stop()
         if self._tray is not None:
             self._tray.hide()
         if getattr(self, "single", None) is not None:
             self.single.close()
         self.engine.suspend("closing", True)
-        event.accept()
+
+    def _confirm_force_quit(self) -> bool:
+        if self._force_prompt_open:
+            return False
+        self._force_prompt_open = True
+        try:
+            answer = QMessageBox.question(
+                self, "Force quit",
+                "The scraper has not stopped yet. Force quit now?\n\nThe browser session may be left open and "
+                "partial results that were not written yet will be lost.")
+        finally:
+            self._force_prompt_open = False
+        return answer == QMessageBox.Yes and self.working
+
+    def _force_quit(self) -> None:
+        """Last resort when the worker never returns: save, release the tray / single-instance server, hard exit."""
+        try:
+            self._release_resources()
+        except Exception:
+            pass
+        os._exit(0)
+
+    def _on_force_timer(self) -> None:
+        if self.working and self.stopping and self._confirm_force_quit():
+            self._force_quit()
+
+    def _on_commit_data(self, manager: Any = None) -> None:
+        """Session end (Windows logoff / shutdown): stop the worker and save, but never veto the logoff."""
+        self._session_ending = True
+        self.cancel_event.set()
+        self.resume_event.set()
+        self.pause_event.clear()
+        try:
+            self._save_settings()
+            self._save_layout()
+        except Exception:
+            pass
 
     # -------------------------------------------------- run log / attention
     def _save_run_log(self, summary: dict[str, Any]) -> None:
@@ -3751,7 +3994,7 @@ class MainWindow(QMainWindow):
             self._tray.activated.connect(lambda _r: self.bring_to_front())
         self._tray.show()
         self._tray.showMessage(APP_NAME, text, QSystemTrayIcon.Information, 8000)
-        QTimer.singleShot(12000, lambda: self._tray.hide() if self._tray and self.isActiveWindow() else None)
+        QTimer.singleShot(12000, lambda: self._tray.hide() if self._tray is not None else None)
 
     def bring_to_front(self) -> None:
         if self.isMinimized():
@@ -3857,6 +4100,10 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Check for updates", "The updater is not available in this build.")
             return
         if self._check_running:
+            if manual:  # a check (e.g. the startup one) is already in flight: show its result the manual way
+                self._manual_check_pending = True
+                self.act_check_update.setEnabled(False)
+                self.statusBar().showMessage("Checking for updates…", 5000)
             return
         self._check_running = True
         if manual:
@@ -3876,6 +4123,9 @@ class MainWindow(QMainWindow):
 
     def _on_update_result(self, info: Any, manual: bool, err: str) -> None:
         self._check_running = False
+        manual = manual or self._manual_check_pending
+        self._manual_check_pending = False
+        self.statusBar().clearMessage()
         self.act_check_update.setEnabled(True)
         if err:
             if manual:
@@ -3933,7 +4183,14 @@ class MainWindow(QMainWindow):
             return
         if self._dl_dialog is not None:
             return
-        dlg = QProgressDialog(f"Downloading version {info.version}…", "", 0, 100, self)
+        if self._verified_installer is not None:  # already downloaded + verified earlier: do not download again
+            ver, vpath = self._verified_installer
+            if ver == str(info.version) and os.path.exists(vpath):
+                self._launch_update(vpath)
+                return
+            self._verified_installer = None
+        self._dl_version = str(info.version)
+        dlg = _DownloadDialog(f"Downloading version {info.version}…", "", 0, 100, self)
         dlg.setWindowTitle("Updating Brand Capture")
         dlg.setCancelButton(None)
         dlg.setWindowFlag(Qt.WindowCloseButtonHint, False)
@@ -3971,18 +4228,38 @@ class MainWindow(QMainWindow):
     def _on_dl_finished(self, path: str, err: str) -> None:
         dlg, self._dl_dialog = self._dl_dialog, None
         if dlg is not None:
+            dlg.allow_close = True
             dlg.close()
             dlg.deleteLater()
         if err:
             QMessageBox.critical(self, "Update failed", err)
             return
+        self._verified_installer = (self._dl_version, path)  # kept: the next "Update now" reuses it
+        self._launch_update(path)
+
+    def _launch_update(self, path: str) -> None:
+        """Start the verified installer and quit - but never while a scrape is running."""
+        if self.working:
+            QMessageBox.information(
+                self, "Update ready",
+                "Stop or finish the current run, then click Update now again.")
+            return
+        self.tick_timer.stop()
         try:
+            self._release_resources()  # tray, single-instance server, motion engine, timers, settings + layout
             app_updater.launch_installer(Path(path), silent=True)
         except Exception as exc:
+            # Installer did not start: put the app back into a usable state.
+            self.tick_timer.start()
+            self.engine.suspend("closing", False)
+            single = getattr(self, "single", None)
+            if single is not None:
+                try:
+                    single.claim()
+                except Exception:
+                    pass
             QMessageBox.critical(self, "Update failed", f"Could not start the installer:\n{exc}")
             return
-        self._save_settings()
-        self._save_layout()
         QApplication.quit()
 
     def _show_about(self) -> None:
