@@ -1,0 +1,35 @@
+# UTF-8 version resource template for PyInstaller (--version-file).
+# The two placeholder tokens (FILEVERS and VERSION_STR, in braces) are filled in by
+# tools/make_version_info.py, which writes build/version_info.txt.
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=({FILEVERS}),
+    prodvers=({FILEVERS}),
+    mask=0x3F,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '040904B0',
+          [
+            StringStruct('CompanyName', 'eComSARAL'),
+            StringStruct('FileDescription', 'Brand Capture'),
+            StringStruct('FileVersion', '{VERSION_STR}'),
+            StringStruct('InternalName', 'Brand Capture'),
+            StringStruct('LegalCopyright', 'Copyright (C) 2026 eComSARAL'),
+            StringStruct('OriginalFilename', 'Brand Capture.exe'),
+            StringStruct('ProductName', 'Brand Capture'),
+            StringStruct('ProductVersion', '{VERSION_STR}')
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)

@@ -1,0 +1,8 @@
+* text=auto
+# Windows batch / Inno Setup scripts must keep CRLF line endings (cmd label/goto parsing).
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.iss text eol=crlf
+*.ico binary
+*.png binary
+*.bmp binary

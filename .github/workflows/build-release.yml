@@ -1,0 +1,144 @@
+name: Build and release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  syntax:
+    name: Syntax and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile all Python files
+        run: python -m compileall -q -f $(git ls-files '*.py')
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  build:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+
+      - name: Read app version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = python -c "from app_version import APP_VERSION; print(APP_VERSION)"
+          if ($LASTEXITCODE -ne 0 -or -not $v) { throw "Could not read APP_VERSION" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "App version: $v"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup installation failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Build application and installer
+        shell: cmd
+        env:
+          CI: "true"
+        run: call build_windows.bat
+
+      - name: Verify installer output
+        shell: pwsh
+        run: |
+          $installer = "dist/installer/BrandCapture_Setup.exe"
+          if (!(Test-Path $installer)) { throw "Installer was not created: $installer" }
+          $item = Get-Item $installer
+          if ($item.Length -lt 10MB) {
+            throw "Installer is unexpectedly small ($($item.Length) bytes)"
+          }
+          $hash = Get-FileHash $installer -Algorithm SHA256
+          Write-Host "Built $($item.Name) ($([math]::Round($item.Length / 1MB, 2)) MB)"
+          Write-Host "SHA256: $($hash.Hash)"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BrandCapture-Setup-${{ steps.ver.outputs.version }}
+          path: dist/installer/BrandCapture_Setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish release to Brand-Capture-Updates
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [syntax, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository (full history for tag message)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches APP_VERSION
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          app_version=$(python3 -c "from app_version import APP_VERSION; print(APP_VERSION)")
+          tag_version="${TAG#v}"
+          if [ "$tag_version" != "$app_version" ]; then
+            echo "::error::Tag $TAG (version $tag_version) does not match APP_VERSION $app_version in app_version.py"
+            exit 1
+          fi
+          echo "VERSION=$app_version" >> "$GITHUB_ENV"
+
+      - name: Download installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: BrandCapture-Setup-${{ env.VERSION }}
+          path: release
+
+      - name: Create GitHub Release in the public updates repository
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Repository secret UPDATES_REPO_TOKEN is missing. Create a fine-grained PAT with Contents: Read and write on pankajgotoweb-art/Brand-Capture-Updates and save it as a secret in Brand-Capture (see RELEASING.md)."
+            exit 1
+          fi
+          notes=$(git tag -l --format='%(contents)' "$TAG")
+          if [ -z "$notes" ]; then notes="Brand Capture $VERSION"; fi
+          printf '%s\n' "$notes" > release_notes.md
+          flags=""
+          case "$VERSION" in *-*) flags="--prerelease" ;; esac
+          gh release create "$TAG" release/BrandCapture_Setup.exe \
+            --repo pankajgotoweb-art/Brand-Capture-Updates \
+            --title "Brand Capture $VERSION" \
+            --notes-file release_notes.md \
+            $flags
