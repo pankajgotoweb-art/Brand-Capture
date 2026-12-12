@@ -30,6 +30,10 @@ jobs:
       - name: Compile all Python files
         run: python -m compileall -q -f $(git ls-files '*.py')
 
+      - name: Install test dependencies
+        # tests/test_asin_input.py imports scraper_engine (seleniumbase, bs4, lxml, openpyxl)
+        run: python -m pip install --disable-pip-version-check "seleniumbase>=4.30" "beautifulsoup4>=4.12" "lxml>=5.0" "openpyxl>=3.1"
+
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
@@ -55,6 +59,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $v) { throw "Could not read APP_VERSION" }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "App version: $v"
+
+      - name: Install test dependencies
+        # tests/test_asin_input.py imports scraper_engine (seleniumbase, bs4, lxml, openpyxl)
+        run: python -m pip install --disable-pip-version-check "seleniumbase>=4.30" "beautifulsoup4>=4.12" "lxml>=5.0" "openpyxl>=3.1"
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
