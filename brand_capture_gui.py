@@ -38,7 +38,7 @@ from app_version import APP_VERSION
 from scraper_engine import (
     DEFAULT_BRAND_NAME, DEFAULT_FILTER_BY_BRAND, DEFAULT_HEADLESS, DEFAULT_MAX_PDP,
     DEFAULT_OUTPUT_DIR, DEFAULT_PAGES, DEFAULT_PLATFORM, DEFAULT_STRICT_BRAND_MATCH,
-    DEFAULT_ZIP_CODE, PLATFORMS, AmazonScraper, parse_keywords,
+    DEFAULT_ZIP_CODE, PLATFORMS, AmazonScraper, parse_keywords, parse_asin_input, load_asin_file,
 )
 
 try:  # The updater ships alongside the app; the UI degrades gracefully without it.
@@ -2386,13 +2386,27 @@ class MainWindow(QMainWindow):
         self.platform_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setting_widgets.append(self.platform_combo)
         form.addRow(self._flabel("Amazon marketplace"), self.platform_combo)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(["Keyword search", "ASIN list"])
+        self.mode_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.mode_combo.setAccessibleName("Run mode")
+        self.setting_widgets.append(self.mode_combo)
+        form.addRow(self._flabel("Run mode"), self.mode_combo)
+        lay.addLayout(form)
+
+        # Keyword mode widgets
+        self.keyword_box = QWidget()
+        kb = QVBoxLayout(self.keyword_box)
+        kb.setContentsMargins(0, 0, 0, 0)
+        kb.setSpacing(4)
+        kform = self._form()
         self.brand_edit = QPlainTextEdit(DEFAULT_BRAND_NAME)
         self.brand_edit.setFixedHeight(88)
         self.brand_edit.setTabChangesFocus(True)
         self.brand_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setting_widgets.append(self.brand_edit)
-        form.addRow(self._flabel("Brand / search terms (comma or line separated)"), self.brand_edit)
-        lay.addLayout(form)
+        kform.addRow(self._flabel("Brand / search terms (comma or line separated)"), self.brand_edit)
+        kb.addLayout(kform)
         chip_row = QHBoxLayout()
         chip_row.setContentsMargins(0, 0, 0, 0)
         self.kw_chip = QLabel("1 keyword")
@@ -2401,9 +2415,45 @@ class MainWindow(QMainWindow):
         self.kw_chip.setAccessibleName("Keyword count")
         chip_row.addWidget(self.kw_chip)
         chip_row.addStretch(1)
-        lay.addLayout(chip_row)
+        kb.addLayout(chip_row)
         self.brand_edit.textChanged.connect(self._update_kw_chip)
-        lay.addWidget(wrapped_label("Multiple keywords run sequentially, generating a separate output file for each."))
+        kb.addWidget(wrapped_label("Multiple keywords run sequentially, generating a separate output file for each."))
+        lay.addWidget(self.keyword_box)
+
+        # ASIN mode widgets
+        self.asin_box = QWidget()
+        ab = QVBoxLayout(self.asin_box)
+        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setSpacing(4)
+        aform = self._form()
+        self.asin_edit = QPlainTextEdit()
+        self.asin_edit.setFixedHeight(110)
+        self.asin_edit.setTabChangesFocus(True)
+        self.asin_edit.setPlaceholderText("B0ABCDEF12\nhttps://www.amazon.in/dp/B0ABCDEF12")
+        self.asin_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.asin_edit.setAccessibleName("ASINs or product links")
+        self.setting_widgets.append(self.asin_edit)
+        aform.addRow(self._flabel("ASINs or product links (one per line)"), self.asin_edit)
+        ab.addLayout(aform)
+        arow = QHBoxLayout()
+        arow.setContentsMargins(0, 0, 0, 0)
+        arow.setSpacing(8)
+        self.asin_import_btn = QPushButton("Import Excel/CSV…")
+        self.asin_import_btn.clicked.connect(self._import_asin_file)
+        self.setting_widgets.append(self.asin_import_btn)
+        self.asin_chip = QLabel("No ASINs")
+        self.asin_chip.setObjectName("kwChip")
+        self.asin_chip.setProperty("state", "empty")
+        self.asin_chip.setAccessibleName("ASIN count")
+        arow.addWidget(self.asin_import_btn)
+        arow.addWidget(self.asin_chip)
+        arow.addStretch(1)
+        ab.addLayout(arow)
+        ab.addWidget(wrapped_label("Excel/CSV needs an ASIN and/or Links column. Each product page is captured (title, price, stock, delivery date & charge, pincode) into one workbook."))
+        self.asin_edit.textChanged.connect(self._update_asin_chip)
+        lay.addWidget(self.asin_box)
+        self.asin_box.setVisible(False)
+
         form = self._form()
         self.zip_edit = self._line_edit(DEFAULT_ZIP_CODE)
         self.zip_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"[A-Za-z0-9 \-]{0,12}"), self.zip_edit))
@@ -2501,6 +2551,9 @@ class MainWindow(QMainWindow):
         self.setting_widgets.append(reset)
         lay.addWidget(reset)
         lay.addStretch(1)
+
+        self.mode_combo.currentIndexChanged.connect(lambda _i: self._apply_mode())
+        self._apply_mode()
 
         scroll.setWidget(inner)
         self.settings_scroll = scroll
@@ -3002,6 +3055,9 @@ class MainWindow(QMainWindow):
 
     def _reset_defaults(self) -> None:
         self.platform_combo.setCurrentText(DEFAULT_PLATFORM)
+        self.mode_combo.setCurrentIndex(0)
+        self.asin_edit.clear()
+        self._apply_mode()
         self.brand_edit.setPlainText(DEFAULT_BRAND_NAME)
         self.zip_edit.setText(DEFAULT_ZIP_CODE)
         self.pages_spin.setValue(int(DEFAULT_PAGES))
@@ -3024,6 +3080,10 @@ class MainWindow(QMainWindow):
             self.platform_combo.setCurrentText(data["platform"])
         if "brand" in data:
             self.brand_edit.setPlainText(str(data["brand"]))
+        if "asins" in data:
+            self.asin_edit.setPlainText(str(data["asins"]))
+        self.mode_combo.setCurrentIndex(1 if data.get("mode") == "asin" else 0)
+        self._apply_mode()
         for key, edit in (("zip", self.zip_edit), ("outdir", self.outdir_edit)):
             if key in data:
                 edit.setText(str(data[key]))
@@ -3045,6 +3105,8 @@ class MainWindow(QMainWindow):
                     "remember": True,
                     "platform": self.platform_combo.currentText(),
                     "brand": self.brand_edit.toPlainText().strip(),
+                    "mode": "asin" if self._is_asin_mode() else "keyword",
+                    "asins": self.asin_edit.toPlainText().strip(),
                     "zip": self.zip_edit.text(),
                     "pages": str(self.pages_spin.value()),
                     "max_pdp": str(self.max_pdp_spin.value()),
@@ -3141,13 +3203,61 @@ class MainWindow(QMainWindow):
     def _lock_settings(self, locked: bool) -> None:
         for w in self.setting_widgets:
             w.setEnabled(not locked)
+        if not locked:
+            self._apply_mode(locked=False)
+
+    def _is_asin_mode(self) -> bool:
+        return self.mode_combo.currentIndex() == 1
+
+    def _apply_mode(self, locked: bool | None = None) -> None:
+        asin = self._is_asin_mode()
+        if locked is None:
+            locked = bool(getattr(self, "working", False))
+        self.keyword_box.setVisible(not asin)
+        self.asin_box.setVisible(asin)
+        for w in (self.pages_spin, self.max_pdp_spin, self.filter_switch, self.strict_switch):
+            w.setEnabled(not asin and not locked)
+        self._update_asin_chip()
+
+    def _update_asin_chip(self) -> None:
+        n = len(parse_asin_input(self.asin_edit.toPlainText()))
+        self.asin_chip.setText(f"{n} ASIN{'s' if n != 1 else ''}" if n else "No ASINs")
+        set_prop(self.asin_chip, "state", "ok" if n else "empty")
+
+    def _import_asin_file(self) -> None:
+        start = getattr(self, "_last_import_dir", "") or str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import ASIN list", start, "Excel or CSV (*.xlsx *.xlsm *.csv);;All files (*.*)")
+        if not path:
+            return
+        self._last_import_dir = os.path.dirname(path)
+        try:
+            items = load_asin_file(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not import file", str(exc))
+            return
+        if not items:
+            QMessageBox.warning(
+                self, "No ASINs found",
+                "No ASINs were found in this file. It needs an ASIN or Links column.")
+            return
+        self.asin_edit.setPlainText("\n".join((it.get("URL") or it.get("ASIN") or "") for it in items))
+        self._write_log(f"Imported {len(items)} ASIN(s) from {os.path.basename(path)}.", "info")
 
     def _read_config(self) -> dict[str, Any] | None:
-        raw_brand = self.brand_edit.toPlainText().strip()
-        keywords = parse_keywords(raw_brand)
+        asin_mode = self._is_asin_mode()
+        raw_brand = "" if asin_mode else self.brand_edit.toPlainText().strip()
+        keywords = [] if asin_mode else parse_keywords(raw_brand)
+        asin_items = parse_asin_input(self.asin_edit.toPlainText()) if asin_mode else []
         outdir = self.outdir_edit.text().strip()
         zip_code = self.zip_edit.text().strip()
-        if not keywords:
+        if asin_mode:
+            if not asin_items:
+                QMessageBox.warning(
+                    self, "Missing ASINs",
+                    "Paste at least one ASIN or Amazon product link, or import an Excel/CSV file.")
+                return None
+        elif not keywords:
             QMessageBox.warning(self, "Missing search terms", "Enter at least one brand or search phrase.")
             return None
         pages = self.pages_spin.value()
@@ -3162,6 +3272,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Output folder error", f"Cannot use this output folder:\n{exc}")
             return None
         return {
+            "mode": "asin" if asin_mode else "keyword",
+            "asin_items": asin_items,
             "platform": self.platform_combo.currentText(),
             "brand": raw_brand,
             "keywords": keywords,
@@ -3198,7 +3310,7 @@ class MainWindow(QMainWindow):
             if not self.settings_button.isChecked():
                 self.settings_button.setChecked(True)
                 self._toggle_settings_panel()
-        self.brand_edit.setFocus()
+        (self.asin_edit if self._is_asin_mode() else self.brand_edit).setFocus()
 
     # -------------------------------------------------------------------- run
     def _start_run(self) -> None:
@@ -3274,10 +3386,12 @@ class MainWindow(QMainWindow):
         cancel_event, resume_event, pause_event = self.cancel_event, self.resume_event, self.pause_event
         bridge = self.bridge
         try:
+            asin_items = config.get("asin_items") or None
             scraper = AmazonScraper(
                 platform=config["platform"],
                 zip_code=config["zip"],
-                brands=config.get("keywords") or [config["brand"]],
+                brands=None if asin_items else (config.get("keywords") or [config["brand"]]),
+                asin_items=asin_items,
                 outdir=config["outdir"],
                 filter_by_brand=config["filter_by_brand"],
                 strict=config["strict"],
@@ -3629,7 +3743,10 @@ class MainWindow(QMainWindow):
             elif status == "no_products":
                 self._set_status("No products", "warn")
                 self.stage_lbl.setText("No products")
-                self.message_lbl.setText("No products were found. Check the search phrase and diagnostic HTML.")
+                self.message_lbl.setText(
+                    "No product pages could be captured. Check the ASINs and the Errors & warnings tab."
+                    if self._summary_is_asin(summary)
+                    else "No products were found. Check the search phrase and diagnostic HTML.")
                 self.eta_lbl.setText("Finished")
                 self._write_log("No products found.", "warning")
             else:
@@ -3664,11 +3781,16 @@ class MainWindow(QMainWindow):
             self._save_run_log(summary)
             if status == "complete":
                 self._play_sparkle()
-                self._notify_attention(
-                    f"Run completed — {summary.get('products', 0)} products, {summary.get('variations', 0)} variation rows")
+                if self._summary_is_asin(summary):
+                    self._notify_attention(f"Run completed — {summary.get('products', 0)} product pages captured")
+                else:
+                    self._notify_attention(
+                        f"Run completed — {summary.get('products', 0)} products, {summary.get('variations', 0)} variation rows")
             elif status in ("error", "no_products"):
-                self._notify_attention("Run ended with an error." if status == "error" else "No products were found.",
-                                       tray=False)
+                self._notify_attention(
+                    "Run ended with an error." if status == "error"
+                    else ("No product pages could be captured." if self._summary_is_asin(summary) else "No products were found."),
+                    tray=False)
                 if status == "error":
                     self._update_taskbar(error=True)
         except Exception:
@@ -3678,6 +3800,10 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(200, self.close)
 
     # ---------------------------------------------------------------- summary
+    def _summary_is_asin(self, summary: dict[str, Any] | None = None) -> bool:
+        mode = (summary or {}).get("mode") or (self.last_config or {}).get("mode")
+        return mode == "asin"
+
     def _clear_summary(self) -> None:
         lay = self.summary_layout
         while lay.count():
@@ -3780,12 +3906,19 @@ class MainWindow(QMainWindow):
                 filters.append("brand-text filter")
             if config.get("strict"):
                 filters.append("strict brand check")
-            used = (
-                f"{config.get('platform', '')}  ·  “{config.get('brand', '')}”  ·  ZIP {config.get('zip', '') or '—'}"
-                f"  ·  {config.get('pages', '')} search page(s)"
-                f"  ·  max product pages {config.get('max_pdp') or 'all'}"
-                f"  ·  filters: {', '.join(filters) if filters else 'none (other brands included)'}"
-            )
+            if self._summary_is_asin(summary):
+                n_items = len(config.get("asin_items") or []) or int(summary.get("asins", 0) or 0)
+                used = (
+                    f"{config.get('platform', '')}  ·  ASIN list: {n_items} item(s)"
+                    f"  ·  ZIP {config.get('zip', '') or '—'}"
+                )
+            else:
+                used = (
+                    f"{config.get('platform', '')}  ·  “{config.get('brand', '')}”  ·  ZIP {config.get('zip', '') or '—'}"
+                    f"  ·  {config.get('pages', '')} search page(s)"
+                    f"  ·  max product pages {config.get('max_pdp') or 'all'}"
+                    f"  ·  filters: {', '.join(filters) if filters else 'none (other brands included)'}"
+                )
             lay.addSpacing(6)
             head = QLabel("Settings used")
             head.setObjectName("rowTitle")
@@ -3805,7 +3938,10 @@ class MainWindow(QMainWindow):
                 p_cnt = item.get("products", 0)
                 v_cnt = item.get("variations", 0)
                 status_note = f" [{item_status}]" if item_status and item_status != "complete" else ""
-                self._file_row(f"“{kw}” · {p_cnt} products, {v_cnt} variation rows{status_note}", fpath)
+                if self._summary_is_asin(summary):
+                    self._file_row(f"“{kw}” · {p_cnt} captured, {item.get('rejected', 0)} failed{status_note}", fpath)
+                else:
+                    self._file_row(f"“{kw}” · {p_cnt} products, {v_cnt} variation rows{status_note}", fpath)
         else:
             self._file_row("Products workbook", summary.get("products_file", ""))
             self._file_row("Variations workbook", summary.get("variations_file", ""))
@@ -3965,7 +4101,9 @@ class MainWindow(QMainWindow):
             d = log_dir()
             path = d / f"run_{datetime.now():%Y%m%d_%H%M%S}.txt"
             head = [f"{APP_NAME} {APP_VERSION} - run log", f"Status: {summary.get('status', '?')}",
-                    f"Keywords: {self.last_config.get('brand', '')}", ""]
+                    (f"ASIN list: {len(self.last_config.get('asin_items') or [])} item(s)"
+                     if self.last_config.get("mode") == "asin"
+                     else f"Keywords: {self.last_config.get('brand', '')}"), ""]
             body = [f"{ts}  {prefix}{msg}" for ts, msg, _lvl, prefix in self._entries["log"]]
             path.write_text("\n".join(head + body), encoding="utf-8")
             self.last_run_log = path
@@ -4069,7 +4207,7 @@ class MainWindow(QMainWindow):
 
     def _finalize_tab_order(self) -> None:
         """Settings top-to-bottom, then the toolbar."""
-        order = [self.platform_combo, self.brand_edit, self.zip_edit, self.pages_spin, self.max_pdp_spin,
+        order = [self.platform_combo, self.mode_combo, self.brand_edit, self.asin_edit, self.asin_import_btn, self.zip_edit, self.pages_spin, self.max_pdp_spin,
                  self.outdir_edit, *[w for w in self.setting_widgets if isinstance(w, (QPushButton, ToggleSwitch))],
                  self.start_button, self.pause_button, self.resume_button, self.stop_button,
                  self.open_folder_button, self.settings_button]
