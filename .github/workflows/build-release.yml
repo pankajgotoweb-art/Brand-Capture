@@ -100,7 +100,7 @@ jobs:
           name: BrandCapture-Setup-${{ steps.ver.outputs.version }}
           path: dist/installer/BrandCapture_Setup.exe
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 30 || 3 }}  # PR/main builds are only for testing
 
   publish:
     name: Publish release to Brand-Capture-Updates
