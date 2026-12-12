@@ -8,6 +8,7 @@ Brand Capture is a Windows desktop tool that searches Amazon by brand or keyword
 
 - Multi-keyword Amazon search across Amazon.in, Amazon.com, Amazon.ae and Amazon.sa
 - Product and variation (child ASIN) capture with pricing and delivery
+- ASIN list mode: paste ASINs or product links, or import an Excel/CSV with `ASIN` and/or `Links` columns, and capture title, price, stock, delivery date, delivery charge and pincode for each product into one workbook
 - Per-keyword Excel workbooks
 - Pause, resume and stop controls
 - CAPTCHA hand-off: solve the challenge in the browser, then continue

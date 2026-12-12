@@ -24,12 +24,19 @@ Notes:
 - Enter one or multiple keywords in the search field (separated by commas or new lines).
 - Leave both brand-filter options unchecked to include search results from other brands.
 - Use this tool only in accordance with Amazon's terms and applicable law.
+
+ASIN list mode:
+- Pass ``asin_items`` (see ``parse_asin_input`` / ``load_asin_file``) to skip keyword
+  search entirely: each ASIN or product link is opened directly and its title, price,
+  stock status, delivery date, delivery charge and delivery pincode are exported to a
+  single "ASIN Details" workbook (columns: ``ASIN_COLUMNS``).
 """
 
 from __future__ import annotations
 
 import os
 import re
+import csv
 import json
 import random
 import time
@@ -40,7 +47,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 from typing import Any, Callable
 
 from bs4 import BeautifulSoup
@@ -77,6 +84,112 @@ def parse_keywords(raw: str) -> list[str]:
                 seen.add(cleaned.lower())
                 keywords.append(cleaned)
     return keywords
+
+
+_ASIN_URL_RE = re.compile(
+    r"(?:/dp/|/gp/product/|/gp/aw/d/|/product/|/d/|[?&]asin=)([A-Za-z0-9]{10})(?=$|[/?&#])",
+    re.IGNORECASE,
+)
+_ASIN_BARE_RE = re.compile(r"^(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10}$")  # real ASINs always contain a digit
+_ASIN_ASIN_HEADERS = {"asin", "asins", "child asin"}
+_ASIN_LINK_HEADERS = {"links", "link", "url", "urls", "product url", "product link"}
+
+
+def extract_asin(text: Any) -> str:
+    """Return an uppercase 10-character ASIN from a bare ASIN or an Amazon product link, else ""."""
+    if text is None:
+        return ""
+    value = str(text).strip().strip('"').strip("'").strip()
+    if not value or value.lower() == "nan":
+        return ""
+    match = _ASIN_URL_RE.search(value)
+    if match:
+        return match.group(1).upper()
+    if _ASIN_BARE_RE.match(value):
+        return value.upper()
+    return ""
+
+
+def _asin_item(token: Any) -> dict[str, str] | None:
+    asin = extract_asin(token)
+    if not asin:
+        return None
+    value = str(token).strip()
+    return {"ASIN": asin, "URL": value if value.lower().startswith("http") else ""}
+
+
+def _dedupe_asin_items(items: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    unique: list[dict[str, str]] = []
+    for item in items:
+        if item["ASIN"] not in seen:
+            seen.add(item["ASIN"])
+            unique.append(item)
+    return unique
+
+
+def parse_asin_input(raw: str) -> list[dict[str, str]]:
+    """Parse pasted ASINs and/or product links (newline, comma, semicolon, tab or space separated).
+
+    Returns ``[{"ASIN": "B0...", "URL": "<link or empty>"}]`` de-duplicated by ASIN, in input order.
+    """
+    if not raw:
+        return []
+    items: list[dict[str, str]] = []
+    for token in re.split(r"[\s,;]+", str(raw)):
+        item = _asin_item(token)
+        if item:
+            items.append(item)
+    return _dedupe_asin_items(items)
+
+
+def load_asin_file(path: str) -> list[dict[str, str]]:
+    """Load ASINs / product links from an .xlsx/.xlsm or .csv file (see parse_asin_input for output)."""
+    ext = os.path.splitext(str(path))[1].lower()
+    rows: list[list[Any]] = []
+    if ext in (".xlsx", ".xlsm"):
+        from openpyxl import load_workbook
+
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            ws = wb.worksheets[0] if wb.worksheets else None
+            if ws is not None:
+                rows = [list(row) for row in ws.iter_rows(values_only=True)]
+        finally:
+            wb.close()
+    elif ext == ".csv":
+        with open(path, newline="", encoding="utf-8-sig") as handle:
+            rows = [list(row) for row in csv.reader(handle)]
+    else:
+        raise ValueError(f"Unsupported file type '{ext or path}'; use .xlsx or .csv")
+
+    def cell_text(cell: Any) -> str:
+        return "" if cell is None else str(cell).strip()
+
+    rows = [row for row in rows if any(cell_text(c) for c in row)]
+    if not rows:
+        return []
+
+    header = [cell_text(c).lower() for c in rows[0]]
+    asin_cols = [i for i, h in enumerate(header) if h in _ASIN_ASIN_HEADERS]
+    link_cols = [i for i, h in enumerate(header) if h in _ASIN_LINK_HEADERS]
+    items: list[dict[str, str]] = []
+    if asin_cols or link_cols:
+        for row in rows[1:]:
+            asin_cell = cell_text(row[asin_cols[0]]) if asin_cols and asin_cols[0] < len(row) else ""
+            link_cell = cell_text(row[link_cols[0]]) if link_cols and link_cols[0] < len(row) else ""
+            asin = extract_asin(asin_cell) or extract_asin(link_cell)
+            if asin:
+                items.append({"ASIN": asin, "URL": link_cell if link_cell.lower().startswith("http") else ""})
+    else:
+        for row in rows:
+            for cell in row:
+                item = _asin_item(cell_text(cell))
+                if item:
+                    items.append(item)
+    return _dedupe_asin_items(items)
+
+
 DEFAULT_OUTPUT_DIR = str(Path.home() / "Documents" / "Amazon Scraper")
 DEFAULT_BRAND_NAME = "roadster"
 DEFAULT_ZIP_CODE = "110005"
@@ -157,6 +270,12 @@ DETAIL_COLUMNS = [
     "MRP Value", "Current Price Value", "Discounted Price Value", "Discount % Value",
     "Product URL", "Captured At",
 ]
+ASIN_MODE_LABEL = "ASIN list"
+ASIN_COLUMNS: list[str] = (
+    ["Input ASIN"]
+    + [c for c in DETAIL_COLUMNS if c != "Listing ASIN"]
+    + ["Pincode", "Input URL", "Status", "Error"]
+)
 PRICE_HEADERS = set(ROW_PRICE_COLUMNS + ROW_VALUE_COLUMNS + [
     "MRP Label", "Shipping Charge", "Price Per Unit", "Discount % Value", "Price Source",
 ])
@@ -222,6 +341,7 @@ class AmazonScraper:
         headless: bool = False,
         pacing: str = DEFAULT_PACING,
         deep_variations: bool = DEFAULT_DEEP_VARIATIONS,
+        asin_items: list[dict[str, str]] | None = None,
         cancel_event: threading.Event | None = None,
         resume_event: threading.Event | None = None,
         pause_event: threading.Event | None = None,
@@ -244,6 +364,15 @@ class AmazonScraper:
             self.brands = [DEFAULT_BRAND_NAME]
         if not self.brands:
             self.brands = [DEFAULT_BRAND_NAME]
+
+        self.asin_items: list[dict[str, str]] = [dict(i) for i in (asin_items or []) if i.get("ASIN")]
+        self.asin_mode = bool(self.asin_items)
+        self.asin_rows: list[dict[str, Any]] = []
+        self._asin_next_index = 0
+        self._asin_exported = False
+        self._asin_host_warned = False
+        if self.asin_mode:
+            self.brands = [ASIN_MODE_LABEL]
 
         self._current_brand_idx = 0
         self.brand = self.brands[0]
@@ -2308,6 +2437,183 @@ class AmazonScraper:
 
         return self.variation_rows
 
+    # ----------------------------- ASIN LIST MODE ----------------------------
+    def _asin_url(self, item: dict[str, str]) -> str:
+        url = (item.get("URL") or "").strip()
+        if url.lower().startswith("http"):
+            def host(value: str) -> str:
+                netloc = urlparse(value).netloc.lower()
+                return netloc[4:] if netloc.startswith("www.") else netloc
+
+            if host(url) == host(self.base):
+                return url
+            if not self._asin_host_warned:
+                self._asin_host_warned = True
+                self.log(
+                    f"Some links point to another Amazon marketplace; they are opened on {self.platform} instead.",
+                    "warning",
+                )
+        return f"{self.base}/dp/{item['ASIN']}"
+
+    def _pincode_from(self, details: dict[str, Any] | None) -> str:
+        deliver_to = str((details or {}).get("Deliver To", "") or "")
+        for source in ("deliver_to", "header"):
+            text = deliver_to if source == "deliver_to" else (self._location_text() if self.sb is not None else "")
+            if not text:
+                continue
+            if self.zip and self.normalize(self.zip) in self.normalize(text):
+                return self.zip
+            match = re.search(r"\b\d{5,6}\b", text)
+            if match:
+                return match.group(0)
+        return ""
+
+    def _asin_row(
+        self,
+        item: dict[str, str],
+        url: str,
+        details: dict[str, Any] | None = None,
+        status: str = "OK",
+        error: str = "",
+    ) -> dict[str, Any]:
+        row: dict[str, Any] = {column: "" for column in ASIN_COLUMNS}
+        if details:
+            for column in DETAIL_COLUMNS:
+                if column in row:
+                    row[column] = details.get(column, "")
+            row["Pincode"] = self._pincode_from(details)
+        else:
+            row["Product URL"] = url
+            row["Captured At"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        row["Input ASIN"] = item.get("ASIN", "")
+        row["Input URL"] = item.get("URL") or url
+        row["Status"] = status
+        row["Error"] = error
+        return row
+
+    def _asin_counts(self) -> tuple[int, int]:
+        ok = sum(1 for row in self.asin_rows if row.get("Status") == "OK")
+        return ok, len(self.asin_rows) - ok
+
+    def _process_asin(self, item: dict[str, str], n: int, total: int) -> bool:
+        asin = item["ASIN"]
+        url = self._asin_url(item)
+        state = self.open_page(url, wait_for=PDP_READY, timeout=12, label=f"product {asin}")
+        if state == "cancelled":
+            return False
+        if state == "notfound":
+            self.asin_rows.append(self._asin_row(item, url, status="Not found", error="Product page not found"))
+            self.log(f"Product page for {asin} does not exist; recorded as Not found.", "warning")
+            return True
+        if state in ("failed", "missing"):
+            message = f"Product page did not load after {PAGE_LOAD_ATTEMPTS} attempts"
+            self.asin_rows.append(self._asin_row(item, url, status="Failed", error=message))
+            self.log(f"Could not load product page {asin} after {PAGE_LOAD_ATTEMPTS} attempts.", "error")
+            return False
+
+        self._wait_buybox()
+        self.maybe_hover(("#productTitle", "#landingImage", "#imgTagWrapperId"))
+        self.human_scroll(steps=random.randint(1, 3))
+        html = self.page_source()
+        details = self.page_details(BeautifulSoup(html, "lxml"), html, asin)
+        status = "OK" if (details.get("Title") or details.get("Current Price")) else "No data"
+        row = self._asin_row(item, url, details, status=status)
+        bits = " · ".join(b for b in (
+            details.get("Current Price") and f"price {details['Current Price']}",
+            details.get("Availability"),
+            details.get("Delivery Time") and f"delivery {details['Delivery Time']}",
+            row.get("Pincode") and f"pincode {row['Pincode']}",
+        ) if b)
+        if status == "OK":
+            self.log(f"Captured {asin}{': ' + bits if bits else ''}", "success")
+        else:
+            self.log(f"No product data found on the page for {asin}.", "warning")
+        self.asin_rows.append(row)  # after logging, so a logging error can't add a duplicate Failed row
+        return True
+
+    def scrape_asin_list(self) -> None:
+        total = len(self.asin_items)
+        consecutive_failures = 0
+
+        for index in range(self._asin_next_index, total):
+            if self.is_cancelled():
+                self.log("Cancellation requested; preserving the ASIN data collected so far.", "warning")
+                break
+            n = index + 1
+            item = self.asin_items[index]
+            asin = item["ASIN"]
+            if self._crash_counts.get(asin, 0) >= MAX_CRASHES_PER_PRODUCT:
+                self.log(f"Skipping {asin}: the browser crashed on it {MAX_CRASHES_PER_PRODUCT} times.", "error")
+                self.asin_rows.append(self._asin_row(
+                    item, self._asin_url(item), status="Failed", error="Browser crashed on this page",
+                ))
+                self._asin_next_index = n
+                continue
+
+            ok_count, bad_count = self._asin_counts()
+            self.log(f"Product {n}/{total}: {asin}")
+            self.progress(
+                "Reading product pages",
+                6 + 92 * (n - 1) / max(total, 1),
+                f"Opening product {n}/{total} ({asin})",
+                products=ok_count, variations=0, rejected=bad_count,
+            )
+            ok = False
+            self._crash_counts[asin] = self._crash_counts.get(asin, 0) + 1
+            try:
+                ok = self._process_asin(item, n, total)
+            except BrowserCrashed:
+                raise
+            except Exception as exc:
+                self.log(f"Could not process {asin}: {self._short(exc)}", "error")
+                self.asin_rows.append(self._asin_row(
+                    item, self._asin_url(item), status="Failed", error=self._short(exc),
+                ))
+            self._crash_counts.pop(asin, None)
+            self._asin_next_index = n
+
+            if self.is_cancelled():
+                break
+            consecutive_failures = 0 if ok else consecutive_failures + 1
+            if consecutive_failures >= CONSECUTIVE_FAILURE_COOLDOWN:
+                cool = random.uniform(30, 60) * self.profile["mult"]
+                self.log(f"{consecutive_failures} product pages failed in a row; cooling down {cool:.0f}s…", "warning")
+                self._sleep(cool)
+                consecutive_failures = 0
+
+            if n % CHECKPOINT_EVERY == 0 and self.asin_rows:
+                self._xlsx({"ASIN details - checkpoint": self.asin_rows}, "ASIN_Capture_checkpoint", keyword="ASIN_list")
+            ok_count, bad_count = self._asin_counts()
+            self.progress(
+                "Reading product pages",
+                6 + 92 * n / max(total, 1),
+                f"Processed {n}/{total} product pages",
+                products=ok_count, variations=0, rejected=bad_count,
+            )
+            self.maybe_take_break()
+
+    def _export_asin_results(self, status: str) -> str:
+        if not self.asin_rows:
+            self.log("No ASIN rows were captured; skipping Excel export.", "warning")
+            return ""
+        prefix = "ASIN_Capture" if status == "complete" else "ASIN_Capture_partial"
+        path = self._xlsx({"ASIN Details": self.asin_rows}, prefix, keyword="ASIN_list")
+        if not path:
+            return ""
+        ok_count, bad_count = self._asin_counts()
+        self.output_files.append({
+            "keyword": f"{ASIN_MODE_LABEL} ({len(self.asin_items)} ASINs)",
+            "file": path,
+            "products": ok_count,
+            "variations": 0,
+            "rejected": bad_count,
+            "status": status,
+        })
+        self.products_file = path
+        self.variations_file = path
+        self._asin_exported = True
+        return path
+
     @staticmethod
     def parent_child_sheet(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         dimensions: list[str] = []
@@ -2516,6 +2822,19 @@ class AmazonScraper:
         elif not self.zip and self._current_brand_idx == 0:
             self.log("No ZIP/pincode supplied; using Amazon's default delivery location.")
 
+        if self.asin_mode:
+            total_asins = len(self.asin_items)
+            resume = f", resuming at #{self._asin_next_index + 1}" if self._asin_next_index else ""
+            self.log(f"Step 2 — Reading {total_asins} product page(s){resume}")
+            self.scrape_asin_list()
+            if self.is_cancelled():
+                return
+            out = self._export_asin_results("complete")
+            if out:
+                self.log(f"Completed ASIN list: Output file saved -> {out}", "success")
+            self._finished = True
+            return
+
         total_kws = len(self.brands)
 
         while self._current_brand_idx < total_kws and not self.is_cancelled():
@@ -2622,9 +2941,13 @@ class AmazonScraper:
     def run(self, pages: int) -> dict[str, Any]:
         self.log("=" * 62)
         self.log(f"Amazon Brand & Variation Scraper {APP_VERSION} | {self.platform}")
-        self.log(f"Keywords ({len(self.brands)}): {', '.join(self.brands)} | ZIP: {self.zip or 'default'} | Pages/keyword: {pages}")
-        self.log(f"Grid brand filter: {'ON' if self.filter_by_brand else 'OFF'} | Strict PDP check: {'ON' if self.strict else 'OFF'}")
-        self.log(f"Pacing: {self.pacing} | Deep variation pages: {'ON' if self.deep_variations else 'OFF'}")
+        if self.asin_mode:
+            self.log(f"ASIN list: {len(self.asin_items)} item(s) | ZIP: {self.zip or 'default'}")
+            self.log(f"Pacing: {self.pacing}")
+        else:
+            self.log(f"Keywords ({len(self.brands)}): {', '.join(self.brands)} | ZIP: {self.zip or 'default'} | Pages/keyword: {pages}")
+            self.log(f"Grid brand filter: {'ON' if self.filter_by_brand else 'OFF'} | Strict PDP check: {'ON' if self.strict else 'OFF'}")
+            self.log(f"Pacing: {self.pacing} | Deep variation pages: {'ON' if self.deep_variations else 'OFF'}")
         self.log("=" * 62)
 
         fatal = ""
@@ -2653,6 +2976,9 @@ class AmazonScraper:
             self.log(f"Unexpected engine error: {exc}", "error")
             self.log(traceback.format_exc(), "error")
 
+        if self.asin_mode and self.asin_rows and not self._asin_exported and (self.is_cancelled() or fatal):
+            self._export_asin_results("cancelled" if self.is_cancelled() else "error")
+
         if self.is_cancelled():
             status = "cancelled"
             # If current keyword has unsaved data, export partial
@@ -2672,7 +2998,10 @@ class AmazonScraper:
                     self.variations_file = partial_file
         elif fatal:
             status = "error"
-        elif not self.output_files and not self.products:
+        elif self.asin_mode and not self.asin_rows:
+            status = "no_products"
+            self.log("No ASIN pages were captured.", "error")
+        elif not self.asin_mode and not self.output_files and not self.products:
             status = "no_products"
             self.log("No products were collected for any search keywords.", "error")
         else:
@@ -2681,12 +3010,19 @@ class AmazonScraper:
         total_prods = self.all_completed_products + len(self.products)
         total_vars = self.all_completed_variations + len(self.variation_rows)
         total_rejs = self.all_completed_rejected + len(self.rejected)
+        asin_ok, asin_bad = self._asin_counts()
+        if self.asin_mode:
+            total_prods, total_vars, total_rejs = asin_ok, 0, asin_bad
 
         self.progress(
             {"complete": "Complete", "cancelled": "Cancelled"}.get(status, "Finished"),
             100 if status == "complete" else self._last_pct,
             {
-                "complete": f"All {len(self.brands)} keyword(s) finished. {len(self.output_files)} workbook(s) created.",
+                "complete": (
+                    f"All {len(self.asin_items)} ASIN(s) processed. {asin_ok} captured, {asin_bad} failed."
+                    if self.asin_mode
+                    else f"All {len(self.brands)} keyword(s) finished. {len(self.output_files)} workbook(s) created."
+                ),
                 "cancelled": "Run cancelled; partial files were saved where possible.",
             }.get(status, "Run finished."),
             products=total_prods,
@@ -2699,6 +3035,8 @@ class AmazonScraper:
         total_prods = self.all_completed_products + len(self.products)
         total_vars = self.all_completed_variations + len(self.variation_rows)
         total_rejs = self.all_completed_rejected + len(self.rejected)
+        if self.asin_mode:
+            total_prods, total_vars, total_rejs = (*self._asin_counts()[:1], 0, self._asin_counts()[1])
         last_file = self.output_files[-1]["file"] if self.output_files else (self.variations_file or self.products_file)
         return {
             "status": status,
@@ -2715,4 +3053,6 @@ class AmazonScraper:
             "variations_file": last_file,
             "outdir": self.outdir,
             "error": error,
+            "mode": "asin" if self.asin_mode else "keyword",
+            "asins": len(self.asin_items),
         }
