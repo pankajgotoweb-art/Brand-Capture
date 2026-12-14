@@ -1307,6 +1307,7 @@ class BackdropCard(QFrame):
 
     def __init__(self, engine: MotionEngine, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.art_bounds: QWidget | None = None
         self.setObjectName("card")
         self.mode = "default"
         self.path = ""
@@ -1389,21 +1390,30 @@ class BackdropCard(QFrame):
             return self._image.width() / self._image.height()
         return 1.0
 
+    def _bounds(self) -> QRect:
+        """Area the art may occupy: the art_bounds widget (e.g. the log tabs) so it never sits behind controls."""
+        if self.art_bounds is not None and self.art_bounds.isVisible():
+            return self.art_bounds.geometry()
+        return self.rect()
+
     def _target_size(self) -> tuple[int, int]:
-        h = max(220.0, min(520.0, self.height() * 0.85))
-        h = min(h, self.height() - 8.0)
+        b = self._bounds()
+        h = max(220.0, min(520.0, b.height() * 0.85))
+        h = min(h, b.height() - 8.0)
         w = h * self._aspect()
-        max_w = self.width() * 0.7
+        max_w = b.width() * 0.7
         if w > max_w:
             w, h = max_w, max_w / self._aspect()
         return max(1, int(w)), max(1, int(h))
 
     def _place(self, w: int, h: int) -> QRect:
-        x = self.width() - w - 8 if self.side == "right" else 8
-        return QRect(x, self.height() - h - 4, w, h)
+        b = self._bounds()
+        x = b.right() - w - 8 if self.side == "right" else b.left() + 8
+        return QRect(x, b.bottom() - h - 4, w, h)
 
     def _art_rect(self) -> QRect | None:
-        if not self.has_art() or self.width() < self.MIN_W or self.height() < 200:
+        b = self._bounds()
+        if not self.has_art() or b.width() < self.MIN_W or b.height() < 160:
             return None
         w, h = self._target_size()
         return self._place(w, h)
@@ -2231,7 +2241,8 @@ class MainWindow(QMainWindow):
     def _flabel(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setObjectName("fieldLabel")
-        lbl.setWordWrap(True)
+        # No word wrap: Qt's form layout wraps labels at an odd width and clips the second line. Keep labels short.
+        lbl.setWordWrap(False)
         lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         return lbl
 
@@ -2318,7 +2329,7 @@ class MainWindow(QMainWindow):
         self.brand_edit.setTabChangesFocus(True)
         self.brand_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setting_widgets.append(self.brand_edit)
-        kform.addRow(self._flabel("Brand / search terms (comma or line separated)"), self.brand_edit)
+        kform.addRow(self._flabel("Brand / search terms"), self.brand_edit)
         kb.addLayout(kform)
         chip_row = QHBoxLayout()
         chip_row.setContentsMargins(0, 0, 0, 0)
@@ -2330,7 +2341,7 @@ class MainWindow(QMainWindow):
         chip_row.addStretch(1)
         kb.addLayout(chip_row)
         self.brand_edit.textChanged.connect(self._update_kw_chip)
-        kb.addWidget(wrapped_label("Multiple keywords run sequentially, generating a separate output file for each."))
+        kb.addWidget(wrapped_label("Separate terms with commas or new lines. Each keyword runs in turn and gets its own output file."))
         lay.addWidget(self.keyword_box)
 
         # ASIN mode widgets
@@ -2346,7 +2357,7 @@ class MainWindow(QMainWindow):
         self.asin_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.asin_edit.setAccessibleName("ASINs or product links")
         self.setting_widgets.append(self.asin_edit)
-        aform.addRow(self._flabel("ASINs or product links (one per line)"), self.asin_edit)
+        aform.addRow(self._flabel("ASINs or product links, one per line"), self.asin_edit)
         ab.addLayout(aform)
         arow = QHBoxLayout()
         arow.setContentsMargins(0, 0, 0, 0)
@@ -2467,7 +2478,7 @@ class MainWindow(QMainWindow):
         form.addRow(self._flabel("Backdrop position"), self.backdrop_pos)
         lay.addLayout(form)
         lay.addSpacing(4)
-        lay.addWidget(wrapped_label("Shown behind the log card when it is wide enough. Custom art stays on this PC."))
+        lay.addWidget(wrapped_label("Shown behind the activity log when that area is large enough. Custom art stays on this PC."))
         self._backdrop_loading = True
         self._load_backdrop_settings()
         self._backdrop_loading = False
@@ -2678,6 +2689,7 @@ class MainWindow(QMainWindow):
         self.summary_scroll.viewport().setAutoFillBackground(False)
         self.tabs.addTab(self.summary_scroll, "Summary")
         lay.addWidget(self.tabs, 1)
+        card.art_bounds = self.tabs
 
         # filter row (Activity log tab): search + level chips
         frow = QHBoxLayout()
