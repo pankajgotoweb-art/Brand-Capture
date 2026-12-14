@@ -4,7 +4,6 @@ from __future__ import annotations
 import html
 import json
 import os
-import random
 import subprocess
 import sys
 import threading
@@ -22,15 +21,15 @@ from PySide6.QtCore import (
     QSize, Qt, QTimer, QVariantAnimation, Property, Signal,
 )
 from PySide6.QtGui import (
-    QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QPainter,
+    QAction, QActionGroup, QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence, QLinearGradient, QPainter,
     QPainterPath, QPalette, QPen, QPixmap, QRegularExpressionValidator, QTextOption,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+    QAbstractButton, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter,
+    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedLayout,
     QSplitterHandle, QSystemTrayIcon, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -52,9 +51,10 @@ SETTINGS_FILE = Path.home() / ".amazon_scraper_ui.json"
 STEPS = ["Location", "Search", "Product pages"]
 STAGE_INDEX = {"Setting location": 0, "Searching products": 1, "Reading product pages": 2}
 LOG_MAX_BLOCKS = 20000
-DEFAULT_LEFT_WIDTH = 340
+DEFAULT_LEFT_WIDTH = 320
 SINGLE_INSTANCE_NAME = "eComSARAL.BrandCapture.single"
-THEME_MODES = ("System", "Dark", "Light")
+THEME_MODES = ("System", "Dark", "Light")  # persisted values; shown to the user as the labels below
+THEME_LABELS = {"System": "System", "Dark": "Dark mode", "Light": "Light mode"}
 RUN_LOGS_KEEP = 30
 CRASH_LOG_MAX = 1024 * 1024
 CRASH_REPEAT_SECONDS = 5.0  # the same traceback is not logged / shown again within this window
@@ -96,44 +96,56 @@ def mix_color(a: str, b: str, t: float) -> QColor:
 
 
 def build_palette(name: str) -> dict[str, str]:
-    """'Tactical Slate' (dark) and 'Field' (light). *_fg colours are the text-safe (>= WCAG AA) variants.
+    """'Light' mode and 'Dark' mode palettes. *_fg colours are the text-safe (>= WCAG AA) variants.
 
-    accent = the interactive colour (focus ring, tab underline, checked states); yellow = highlight colour
-    (metric lines, stripes, progress chunk).
+    accent = the interactive colour (focus ring, selected tab, checked states, primary button);
+    grad_a/grad_b = the progress gradient (bar + gauge); hl_a/hl_b = the highlighted metric card gradient.
     """
     if name == "Light":
         p = {
-            "bg": "#EEF1F6", "surface": "#FFFFFF", "raised": "#F6F8FB", "input": "#F6F8FB",
-            "border": "#D5DCE7", "track": "#C3CCDB", "text": "#1E2738", "muted": "#56627A",
-            "accent": "#2F4A7A", "accent_hover": "#3A5A93", "on_accent": "#FFFFFF",
-            "btn": "#2F4A7A", "btn_hover": "#3A5A93",
-            "yellow": "#F5C518", "blue": "#2F6FD0",
-            "grad_a": "#2F4A7A", "grad_b": "#5B8DEF",
+            "bg": "#EEF3F6", "surface": "#FFFFFF", "raised": "#F4F7F9", "input": "#F4F7F9",
+            "border": "#DCE5EB", "track": "#D6E8EE", "switch_off": "#C5D2DB",
+            "soft": "#EDF2F5", "soft_dis": "#F3F6F8",
+            "text": "#10263A", "muted": "#5B6B7B",
+            "accent": "#0E7C86", "accent_hover": "#0B6970", "on_accent": "#FFFFFF",
+            "accent_soft": "#DDF1F2",
+            "btn": "#0E7C86", "btn_hover": "#0B6970",
+            "blue": "#2F6FD0",
+            "grad_a": "#0E6E8C", "grad_b": "#1FA37A",
+            "hl_a": "#1C3B5A", "hl_b": "#24507A", "hl_sub": "#C9DBE8",
+            "gauge_a": "#E3F3F4", "gauge_b": "#EAF5F8", "gauge_off": "#C9E3E8",
+            "logo_bg": "#1C3B5A", "logo_fg": "#FFFFFF",
             "success": "#1E9E62", "warning": "#B7791F", "danger": "#C53048",
-            "accent_fg": "#2F4A7A", "blue_fg": "#285FB3", "success_fg": "#156F45",
+            "accent_fg": "#0B6970", "blue_fg": "#285FB3", "success_fg": "#156F45",
             "warning_fg": "#845716", "danger_fg": "#AD2A3F",
-            "log_info": "#2B3550", "log_time": "#56627A",
+            "log_info": "#1E3448", "log_time": "#5B6B7B",
         }
     else:
         p = {
-            "bg": "#1E2738", "surface": "#243049", "raised": "#2B3A55", "input": "#1B2334",
-            "border": "#34445F", "track": "#44567A", "text": "#E4E9F2", "muted": "#9BA8C0",
-            "accent": "#F5C518", "accent_hover": "#FFD43B", "on_accent": "#151B26",
-            "btn": "#F5C518", "btn_hover": "#FFD43B",
-            "yellow": "#F5C518", "blue": "#5B8DEF",
-            "grad_a": "#F5C518", "grad_b": "#F5A524",
-            "success": "#3FCF8E", "warning": "#F5A524", "danger": "#E5566A",
-            "accent_fg": "#F5C518", "blue_fg": "#96B6F5", "success_fg": "#4ED397",
-            "warning_fg": "#F6AC36", "danger_fg": "#EF9AA6",
-            "log_info": "#D5DCEA", "log_time": "#8D9AB3",
+            "bg": "#0F1E2C", "surface": "#142636", "raised": "#1A2E40", "input": "#1A2E40",
+            "border": "#23394C", "track": "#2A3F52", "switch_off": "#31485D",
+            "soft": "#1D3347", "soft_dis": "#172A3B",
+            "text": "#E6EFF5", "muted": "#93A6B8",
+            "accent": "#5FD4DB", "accent_hover": "#7FE3E8", "on_accent": "#0B1B26",
+            "accent_soft": "#173E4A",
+            "btn": "#5FD4DB", "btn_hover": "#7FE3E8",
+            "blue": "#5B8DEF",
+            "grad_a": "#4FD1E0", "grad_b": "#7EE0A6",
+            "hl_a": "#17405C", "hl_b": "#1D6A86", "hl_sub": "#CFE3EE",
+            "gauge_a": "#16394A", "gauge_b": "#143242", "gauge_off": "#2A4A5A",
+            "logo_bg": "#1B3550", "logo_fg": "#5FD4DB",
+            "success": "#4ED397", "warning": "#F6AC36", "danger": "#EF8A98",
+            "accent_fg": "#5FD4DB", "blue_fg": "#96B6F5", "success_fg": "#4ED397",
+            "warning_fg": "#F6AC36", "danger_fg": "#EF8A98",
+            "log_info": "#D5E2EC", "log_time": "#8FA3B6",
         }
     p["name"] = "Light" if name == "Light" else "Dark"
     p["hover"] = tint(p["text"], 0.06)
     p["dim"] = tint(p["muted"], 0.55)
-    p["accent_soft"] = tint(p["accent"], 0.14)
-    p["success_soft"] = tint(p["success"], 0.12)
-    p["warning_soft"] = tint(p["warning"], 0.12)
-    p["danger_soft"] = tint(p["danger"], 0.12)
+    p["dim_hex"] = mix_color(p["muted"], p["surface"], 0.5).name()
+    p["success_soft"] = tint(p["success"], 0.13)
+    p["warning_soft"] = tint(p["warning"], 0.13)
+    p["danger_soft"] = tint(p["danger"], 0.13)
     p["accent_line"] = tint(p["accent"], 0.45)
     p["success_line"] = tint(p["success"], 0.35)
     p["warning_line"] = tint(p["warning"], 0.35)
@@ -141,75 +153,86 @@ def build_palette(name: str) -> dict[str, str]:
     return p
 
 
-PAL: dict[str, str] = build_palette("Dark")
+PAL: dict[str, str] = build_palette("Light")
 
 QSS_TEMPLATE = Template("""
 QMainWindow, QDialog, QMessageBox, QProgressDialog { background: $bg; }
 QWidget#central { background: $bg; }
 QWidget { color: $text; }
-QToolTip { background: $raised; color: $text; border: 1px solid $border; padding: 4px 8px; border-radius: 6px; }
+QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 5px 9px; border-radius: 8px; }
 QLabel { background: transparent; }
 
-QMenuBar { background: $surface; color: $text; border-bottom: 1px solid $border; padding: 2px 4px; }
-QMenuBar::item { background: transparent; padding: 4px 10px; border-radius: 4px; }
-QMenuBar::item:selected { background: $hover; }
-QMenu { background: $surface; border: 1px solid $border; padding: 6px; border-radius: 6px; }
-QMenu::item { padding: 6px 28px 6px 20px; border-radius: 4px; }
-QMenu::item:selected { background: $accent_soft; }
+QMenu { background: $surface; border: 1px solid $border; padding: 6px; border-radius: 10px; }
+QMenu::item { padding: 7px 30px 7px 14px; border-radius: 6px; margin: 1px 0; }
+QMenu::item:selected { background: $accent_soft; color: $accent_fg; }
 QMenu::item:disabled { color: $dim; }
-QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
+QMenu::separator { height: 1px; background: $border; margin: 5px 8px; }
 
-QFrame#header { background: $surface; border: none; }
-QFrame#toolbar { background: $bg; border-bottom: 1px solid $border; }
-QFrame#updateBanner { background: $accent_soft; border-top: 1px solid $accent_line; }
+QFrame#header { background: $surface; border: none; border-bottom: 1px solid $border; }
+QFrame#updateBanner { background: $accent_soft; border: none; border-top: 1px solid $accent_line; }
 QLabel#updateText { color: $text; font-weight: 600; }
-QLabel#appMark { background: $btn; color: $on_accent; border-radius: 4px; font-size: 13pt; font-weight: 700; }
-QLabel#appName { font-size: 12pt; font-weight: 600; }
-QLabel#appVersion { color: $muted; }
-QLabel#subtitle { color: $muted; }
+QLabel#logoTile { background: $logo_bg; border-radius: 10px; }
+QLabel#appName { font-size: 14pt; font-weight: 700; }
+QLabel#appVersion { background: $soft; color: $muted; border-radius: 8px; padding: 3px 9px; font-size: 8pt; font-weight: 600; }
+QLabel#pageTitle { font-size: 24pt; font-weight: 700; }
+QLabel#subtitle { color: $muted; font-size: 10pt; }
 QLabel#muted, QLabel#hint { color: $muted; }
 QLabel#hint { font-size: 9pt; }
 QLabel#fieldError { color: $danger_fg; font-size: 9pt; }
-QLabel#fieldLabel { color: $muted; font-size: 9pt; }
+QLabel#fieldLabel { color: $text; font-size: 10pt; font-weight: 500; }
 QLabel#section { color: $muted; font-size: 8pt; font-weight: 700; }
-QLabel#panelTitle { font-size: 12pt; font-weight: 600; }
+QLabel#panelTitle { font-size: 13pt; font-weight: 600; }
+QLabel#cardTitle { font-size: 14pt; font-weight: 600; }
+QLabel#sliderValue { color: $accent_fg; font-weight: 600; }
 QFrame#hline { background: $border; max-height: 1px; min-height: 1px; border: none; }
 QFrame#vline { background: $border; max-width: 1px; min-width: 1px; border: none; }
 
-QFrame#card { background: $surface; border: 1px solid $border; border-radius: 6px; }
-QFrame#metricCard, QFrame#statCard, QFrame#fileRow { background: $surface; border: 1px solid $border; border-radius: 6px; }
-QFrame#statCard, QFrame#fileRow { background: $raised; border-color: $border; border-radius: 4px; }
+QFrame#card, QFrame#toolbar { background: $surface; border: 1px solid $border; border-radius: 14px; }
+QFrame#statCard, QFrame#fileRow { background: $raised; border: 1px solid $border; border-radius: 10px; }
+QFrame#infoBox { background: $raised; border: 1px solid $border; border-radius: 10px; }
+QLabel#infoTitle { font-size: 9pt; font-weight: 600; }
+QFrame#metricCard { background: transparent; border: none; }
 QLabel#metricTitle { color: $muted; font-size: 8pt; font-weight: 600; }
-QLabel#metricValue { font-size: 20pt; font-weight: 600; }
+QLabel#metricValue { font-size: 26pt; font-weight: 600; }
 QLabel#metricSub { color: $muted; font-size: 9pt; }
-QLabel#percent { font-size: 22pt; font-weight: 700; }
-QLabel#stage { font-weight: 600; }
+QFrame#metricCard[tight="true"] QLabel#metricTitle { font-size: 7.5pt; }
+QFrame#metricCard[compact="true"] QLabel#metricValue { font-size: 20pt; }
+QFrame#metricCard[hl="true"] QLabel#metricTitle, QFrame#metricCard[hl="true"] QLabel#metricSub { color: $hl_sub; }
+QFrame#metricCard[hl="true"] QLabel#metricValue { color: #FFFFFF; }
+QCheckBox { font-weight: 500; }
+QLabel#iconTile { background: $accent_soft; border-radius: 10px; }
+QLabel#iconTile[kind="hl"] { background: rgba(255,255,255,40); }
 QLabel#rowTitle { font-weight: 600; }
-QLabel#wordmark { color: $muted; font-weight: 700; font-size: 9pt; }
-QLabel#emptyText { color: $muted; font-size: 11pt; }
+QLabel#wordmark { color: $muted; font-weight: 700; font-size: 8pt; }
+QLabel#emptyTitle { font-size: 11pt; font-weight: 600; }
+QLabel#emptyText { color: $muted; font-size: 9pt; }
+QLabel#statusText { font-size: 9pt; font-weight: 600; }
+QLabel#statusText[state="idle"], QLabel#statusText[state="ok"] { color: $success_fg; }
+QLabel#statusText[state="running"] { color: $accent_fg; }
+QLabel#statusText[state="warn"] { color: $warning_fg; }
+QLabel#statusText[state="error"] { color: $danger_fg; }
 
-QScrollArea#settingsScroll { background: $surface; border: 1px solid $border; border-radius: 6px; }
-QScrollArea#settingsScroll > QWidget > QWidget { background: transparent; }
+QFrame#settingsCard { background: $surface; border: 1px solid $border; border-radius: 14px; }
+QScrollArea#settingsArea, QScrollArea#summaryScroll, QScrollArea#rightScroll { background: transparent; border: none; }
+QScrollArea#settingsArea > QWidget > QWidget, QScrollArea#summaryScroll > QWidget > QWidget, QScrollArea#rightScroll > QWidget > QWidget { background: transparent; }
 QWidget#settingsInner, QWidget#summaryInner { background: transparent; }
-QScrollArea#summaryScroll { background: transparent; border: none; }
-QScrollArea#summaryScroll > QWidget > QWidget { background: transparent; }
+QFrame#logPane { background: transparent; border: 1px solid $border; border-radius: 12px; }
 
 QLineEdit, QPlainTextEdit, QTextBrowser, QComboBox, QSpinBox {
-    background: $input; border: 1px solid $border; border-radius: 4px; padding: 6px 10px;
+    background: $input; border: 1px solid $border; border-radius: 8px; padding: 7px 12px;
     selection-background-color: $btn; selection-color: $on_accent;
 }
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus { border: 2px solid $accent; padding: 5px 9px; }
-QLineEdit[invalid="true"], QLineEdit[invalid="true"]:focus { border: 1px solid $danger; padding: 6px 10px; }
-QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: $dim; background: $raised; }
-QPlainTextEdit#logView { background: transparent; border: 1px solid $border; border-radius: 4px; padding: 6px 8px; }
-QPlainTextEdit#logView:focus { background: transparent; border: 1px solid $accent; padding: 6px 8px; }
-QLineEdit#logFilter { padding: 4px 10px; border-radius: 4px; }
-QLineEdit#logFilter:focus { padding: 3px 9px; }
-QComboBox::drop-down { border: none; width: 26px; }
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid $accent; }
+QLineEdit[invalid="true"], QLineEdit[invalid="true"]:focus { border: 1px solid $danger; }
+QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: $dim; background: $soft_dis; }
+QPlainTextEdit#logView, QPlainTextEdit#logView:focus { background: transparent; border: none; border-radius: 12px; padding: 8px 12px; }
+QLineEdit#logFilter { padding: 7px 12px; }
+QComboBox { font-weight: 500; }
+QComboBox::drop-down { border: none; width: 30px; subcontrol-origin: padding; subcontrol-position: center right; }
 QComboBox::down-arrow { image: url($chevron); width: 12px; height: 12px; }
 QComboBox QAbstractItemView {
     background: $surface; border: 1px solid $border; selection-background-color: $accent_soft;
-    selection-color: $text; outline: 0; padding: 4px;
+    selection-color: $accent_fg; outline: 0; padding: 4px;
 }
 QSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 22px; border: none; background: transparent; margin: 3px 3px 0 0; }
 QSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border: none; background: transparent; margin: 0 3px 3px 0; }
@@ -218,56 +241,62 @@ QSpinBox::up-arrow { image: url($chevron_up); width: 10px; height: 10px; }
 QSpinBox::down-arrow { image: url($chevron); width: 10px; height: 10px; }
 
 QPushButton {
-    background: $raised; border: 1px solid $border; border-radius: 4px; padding: 7px 14px; color: $text;
+    background: $surface; border: 1px solid $border; border-radius: 8px; padding: 7px 14px; color: $text; font-weight: 500;
 }
-QPushButton:hover { border-color: $accent; background: $hover; }
+QPushButton:hover { border-color: $accent_line; background: $raised; }
 QPushButton:pressed { background: $accent_soft; }
-QPushButton:disabled { color: $dim; background: transparent; border-color: $border; }
-QPushButton:checked { background: $accent_soft; border-color: $accent; color: $accent_fg; }
+QPushButton:disabled { color: $dim; background: $soft_dis; border-color: $border; }
+QPushButton:checked { background: $accent_soft; border-color: $accent_line; color: $accent_fg; }
 QPushButton:focus { border-color: $accent; }
 QPushButton#primary, QPushButton#primary:hover, QPushButton#primary:pressed, QPushButton#primary:checked {
-    background: transparent; border: 1px solid transparent; color: $on_accent; font-weight: 600;
+    background: transparent; border: 1px solid transparent; color: $on_accent; font-weight: 600; padding: 7px 16px;
 }
 QPushButton#primary:disabled { background: transparent; border-color: transparent; color: $dim; }
-QPushButton#warn { background: transparent; border: 1px solid $warning; color: $warning_fg; font-weight: 600; }
-QPushButton#warn:hover { background: $warning_soft; }
-QPushButton#ok { background: transparent; border: 1px solid $success; color: $success_fg; font-weight: 600; }
-QPushButton#ok:hover { background: $success_soft; }
-QPushButton#danger { background: transparent; border: 1px solid $danger; color: $danger_fg; font-weight: 600; }
-QPushButton#danger:hover { background: $danger_soft; }
-QPushButton#warn:disabled, QPushButton#ok:disabled, QPushButton#danger:disabled {
-    background: transparent; border-color: $border; color: $dim;
-}
-QPushButton#small { padding: 4px 12px; font-size: 9pt; }
-QPushButton#filterChip { padding: 2px 10px; font-size: 9pt; border-radius: 4px; background: transparent; color: $muted; }
-QPushButton#filterChip:hover { color: $text; border-color: $accent_line; background: $hover; }
-QPushButton#filterChip:checked { background: $accent_soft; border-color: $accent_line; color: $accent_fg; font-weight: 600; }
+QPushButton#soft, QPushButton#danger { background: $soft; border: 1px solid transparent; color: $text; padding: 7px 14px; }
+QPushButton#soft:hover, QPushButton#danger:hover { background: $accent_soft; color: $accent_fg; }
+QPushButton#danger:hover { background: $danger_soft; color: $danger_fg; }
+QPushButton#soft:disabled, QPushButton#danger:disabled { background: $soft_dis; color: $dim; border-color: transparent; }
+QPushButton#outline { background: $surface; border: 1px solid $border; color: $text; }
+QPushButton#outline:hover { background: $raised; border-color: $accent_line; }
+QPushButton#outline:checked { background: $accent_soft; border-color: $accent_line; color: $accent_fg; }
+QPushButton#outline:disabled { background: transparent; color: $dim; }
+QPushButton#small { padding: 5px 12px; font-size: 9pt; }
+QPushButton#filterChip { padding: 5px 12px; font-size: 9pt; border-radius: 8px; background: transparent; border: 1px solid transparent; color: $muted; }
+QPushButton#filterChip:hover { color: $text; background: $hover; }
+QPushButton#filterChip:checked { background: $accent_soft; border-color: transparent; color: $accent_fg; font-weight: 600; }
+QPushButton#filterChip:disabled { color: $dim; background: transparent; }
 QPushButton#bannerBtn { padding: 3px 12px; font-size: 9pt; }
 QPushButton#bannerClose { background: transparent; border: none; padding: 2px 8px; color: $muted; font-size: 11pt; }
 QPushButton#bannerClose:hover { color: $text; background: $hover; }
-QToolButton#themeArrow { background: transparent; border: none; border-radius: 6px; color: $muted; padding: 0; }
-QToolButton#themeArrow:hover { background: $hover; color: $text; }
-QToolButton#themeArrow::menu-indicator { image: none; width: 0; }
+QPushButton#navBtn { background: transparent; border: none; padding: 8px 15px; color: $text; font-weight: 500; }
+QPushButton#navBtn:hover, QPushButton#navBtn:open { background: $accent_soft; color: $accent_fg; }
+QPushButton#navBtn::menu-indicator { image: none; width: 0; }
+QPushButton#themeDrop { background: $surface; border: 1px solid $border; padding: 7px 34px 7px 12px; color: $text; font-weight: 500; }
+QPushButton#themeDrop:hover, QPushButton#themeDrop:open { background: $raised; border-color: $accent_line; }
+QPushButton#themeDrop::menu-indicator { image: url($chevron); subcontrol-origin: padding; subcontrol-position: center right; right: 11px; width: 12px; height: 12px; }
 
-QTabWidget::pane { border: none; border-top: 1px solid $border; top: -1px; }
+QTabWidget::pane { border: none; background: transparent; top: 0; }
 QTabBar { background: transparent; }
-QTabBar::tab { background: transparent; color: $muted; padding: 8px 14px; border: none; border-bottom: 2px solid transparent; margin-right: 4px; }
-QTabBar::tab:selected { color: $text; border-bottom: 2px solid $accent; font-weight: 600; }
-QTabBar::tab:hover:!selected { color: $text; }
+QTabBar::tab { background: transparent; color: $muted; padding: 7px 14px; border: none; border-radius: 8px; margin: 0 6px 0 0; font-weight: 500; }
+QTabBar::tab:selected { background: $accent_soft; color: $accent_fg; font-weight: 600; }
+QTabBar::tab:hover:!selected { color: $text; background: $hover; }
 
-QLabel#chip { background: $raised; color: $muted; border: 1px solid transparent; border-radius: 4px; padding: 3px 12px; }
-QLabel#chip[state="active"] { background: $accent_soft; color: $accent_fg; border-color: $accent_line; font-weight: 600; }
-QLabel#chip[state="done"] { background: $success_soft; color: $success_fg; border-color: $success_line; }
-QLabel#kwChip { background: $accent_soft; color: $accent_fg; border-radius: 6px; padding: 1px 10px; font-size: 9pt; font-weight: 600; }
+QLabel#kwChip { background: $accent_soft; color: $accent_fg; border-radius: 8px; padding: 2px 10px; font-size: 9pt; font-weight: 600; }
 QLabel#kwChip[state="empty"] { background: $danger_soft; color: $danger_fg; }
 
-QLabel#badge { background: $raised; color: $muted; border-radius: 4px; padding: 4px 14px; font-weight: 600; }
+QLabel#statusChip { background: $soft; color: $muted; border-radius: 7px; padding: 2px 10px; font-size: 9pt; font-weight: 600; }
+QLabel#statusChip[state="running"] { background: $accent_soft; color: $accent_fg; }
+QLabel#statusChip[state="ok"] { background: $success_soft; color: $success_fg; }
+QLabel#statusChip[state="warn"] { background: $warning_soft; color: $warning_fg; }
+QLabel#statusChip[state="error"] { background: $danger_soft; color: $danger_fg; }
+
+QLabel#badge { background: $soft; color: $muted; border-radius: 15px; padding: 5px 16px 5px 28px; font-weight: 600; }
+QLabel#badge[state="idle"], QLabel#badge[state="ok"] { background: $success_soft; color: $success_fg; }
 QLabel#badge[state="running"] { background: $accent_soft; color: $accent_fg; }
 QLabel#badge[state="warn"] { background: $warning_soft; color: $warning_fg; }
-QLabel#badge[state="ok"] { background: $success_soft; color: $success_fg; }
 QLabel#badge[state="error"] { background: $danger_soft; color: $danger_fg; }
 
-QFrame#banner { border-radius: 6px; border: 1px solid $border; background: $raised; }
+QFrame#banner { border-radius: 12px; border: 1px solid $border; background: $raised; }
 QFrame#banner[tone="ok"] { background: $success_soft; border-color: $success_line; }
 QFrame#banner[tone="warn"] { background: $warning_soft; border-color: $warning_line; }
 QFrame#banner[tone="error"] { background: $danger_soft; border-color: $danger_line; }
@@ -276,14 +305,16 @@ QLabel#bannerTitle[tone="ok"] { color: $success_fg; }
 QLabel#bannerTitle[tone="warn"] { color: $warning_fg; }
 QLabel#bannerTitle[tone="error"] { color: $danger_fg; }
 
-QProgressBar { background: $input; border: 1px solid $border; border-radius: 4px; min-height: 10px; max-height: 10px; }
-QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $grad_a, stop:1 $grad_b); border-radius: 3px; }
-QProgressDialog QProgressBar { min-height: 14px; max-height: 14px; }
+QProgressBar { background: $track; border: none; border-radius: 7px; min-height: 14px; max-height: 14px; }
+QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $grad_a, stop:1 $grad_b); border-radius: 7px; }
 
 QSlider::groove:horizontal { height: 4px; background: $track; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: $accent; border-radius: 2px; }
-QSlider::handle:horizontal { background: $accent; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
-QSlider::handle:horizontal:hover { background: $accent_hover; }
+QSlider::handle:horizontal { background: $surface; border: 2px solid $accent; width: 10px; height: 10px; margin: -6px 0; border-radius: 7px; }
+QSlider::handle:horizontal:hover { background: $accent_soft; }
+QSlider:disabled { }
+QSlider::sub-page:horizontal:disabled { background: $switch_off; }
+QSlider::handle:horizontal:disabled { border-color: $switch_off; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: $track; border-radius: 3px; min-height: 32px; }
 QScrollBar::handle:vertical:hover { background: $muted; }
@@ -294,16 +325,132 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 
-QStatusBar { background: $surface; border-top: 1px solid $border; }
+QStatusBar { background: $bg; border-top: 1px solid $border; }
 QStatusBar::item { border: none; }
-QStatusBar QLabel { color: $muted; }
+QStatusBar QLabel { color: $muted; font-size: 9pt; }
 """)
+
+
+# -----------------------------------------------------------------------------
+# Icons: small Lucide-style stroke icons as inline SVG, rendered once per (name, colour, size) and re-tinted on
+# every theme change through the binding registry below.
+# -----------------------------------------------------------------------------
+_ICONS: dict[str, tuple[str, bool]] = {  # name -> (svg body, filled)
+    "play": ('<polygon points="6 3 20 12 6 21 6 3"/>', True),
+    "play-outline": ('<polygon points="6 3 20 12 6 21 6 3"/>', False),
+    "pause": ('<line x1="8" y1="5" x2="8" y2="19"/><line x1="16" y1="5" x2="16" y2="19"/>', False),
+    "stop": ('<rect x="6" y="6" width="12" height="12" rx="2"/>', False),
+    "folder": ('<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>', False),
+    "sliders": ('<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/>'
+                '<line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/>'
+                '<line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>', False),
+    "cube": ('<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>'
+             '<path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>', False),
+    "layers": ('<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>'
+               '<path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>', False),
+    "shield-check": ('<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72'
+                     'a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>', False),
+    "clock": ('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>', False),
+    "map-pin": ('<path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/>'
+                '<circle cx="12" cy="10" r="3"/>', False),
+    "search": ('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>', False),
+    "file-text": ('<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
+                  '<path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>', False),
+    "check": ('<path d="M20 6 9 17l-5-5"/>', False),
+    "terminal": ('<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>', False),
+    "copy": ('<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>', False),
+    "download": ('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>', False),
+    "trash": ('<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
+              '<line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>', False),
+    "sun": ('<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/>'
+            '<path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/>'
+            '<path d="m19.07 4.93-1.41 1.41"/>', False),
+    "moon": ('<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>', False),
+    "monitor": ('<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>', False),
+    "scan": ('<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/>'
+             '<path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="9" y="9" width="6" height="6" rx="1.2"/>', False),
+}
+_ICON_CACHE: dict[tuple, QPixmap] = {}
+_ICON_BINDINGS: list[tuple[Any, str, str, int]] = []  # (weakref to widget/action, icon name, tone, logical size)
+
+
+def tone_color(tone: str) -> str:
+    return {
+        "text": PAL["text"], "muted": PAL["muted"], "accent": PAL["accent_fg"], "on_accent": PAL["on_accent"],
+        "success": PAL["success_fg"], "danger": PAL["danger_fg"], "warning": PAL["warning_fg"],
+        "white": "#FFFFFF", "dim": PAL["dim_hex"], "logo": PAL["logo_fg"],
+    }.get(tone, tone)
+
+
+def icon_pixmap(name: str, color: str, size: int = 16, stroke: float = 2.0, gap: int = 0) -> QPixmap:
+    """Square icon; `gap` adds transparent space on the right (QSS cannot set the icon-to-text spacing of buttons)."""
+    screen = QGuiApplication.primaryScreen()
+    dpr = max(2.0, screen.devicePixelRatio() if screen is not None else 2.0)
+    key = (name, color, size, stroke, dpr, gap)
+    pm = _ICON_CACHE.get(key)
+    if pm is None:
+        body, filled = _ICONS[name]
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="{color if filled else "none"}" '
+               f'stroke="{color}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
+        renderer = QSvgRenderer(svg.encode("utf-8"))
+        px = int(round(size * dpr))
+        pm = QPixmap(int(round((size + gap) * dpr)), px)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        renderer.render(p, QRectF(0, 0, px, px))
+        p.end()
+        pm.setDevicePixelRatio(dpr)
+        _ICON_CACHE[key] = pm
+    return pm
+
+
+BTN_ICON_GAP = 7
+
+
+def make_icon(name: str, tone: str = "text", size: int = 16, gap: int = 0) -> QIcon:
+    icon = QIcon()
+    icon.addPixmap(icon_pixmap(name, tone_color(tone), size, gap=gap), QIcon.Normal)
+    icon.addPixmap(icon_pixmap(name, PAL["dim_hex"], size, gap=gap), QIcon.Disabled)
+    return icon
+
+
+def _apply_icon(obj: Any, name: str, tone: str, size: int) -> None:
+    if isinstance(obj, QLabel):
+        obj.setPixmap(icon_pixmap(name, tone_color(tone), size))
+    elif isinstance(obj, QAbstractButton):
+        gap = BTN_ICON_GAP if obj.text() else 0  # icon-only buttons stay centred
+        obj.setIcon(make_icon(name, tone, size, gap))
+        obj.setIconSize(QSize(size + gap, size))
+    else:  # QAction
+        obj.setIcon(make_icon(name, tone, size))
+
+
+def bind_icon(obj: Any, name: str, tone: str = "text", size: int = 16) -> None:
+    """Give a label / button / action a themed icon that is re-tinted whenever the theme changes."""
+    _ICON_BINDINGS[:] = [b for b in _ICON_BINDINGS if b[0]() is not obj and b[0]() is not None]
+    _ICON_BINDINGS.append((weakref.ref(obj), name, tone, size))
+    _apply_icon(obj, name, tone, size)
+
+
+def refresh_icons() -> None:
+    alive = []
+    for ref, name, tone, size in _ICON_BINDINGS:
+        obj = ref()
+        if obj is None:
+            continue
+        try:
+            _apply_icon(obj, name, tone, size)
+        except RuntimeError:  # C++ object already deleted
+            continue
+        alive.append((ref, name, tone, size))
+    _ICON_BINDINGS[:] = alive
 
 
 def _chevron_path(up: bool = False) -> str:
     """Render a small chevron PNG for combo/spin arrows (QSS needs an image file)."""
     import tempfile
-    path = Path(tempfile.gettempdir()) / f"brandcapture_chevron_{PAL['name']}_{'up' if up else 'down'}.png"
+    path = Path(tempfile.gettempdir()) / f"brandcapture_chevron_{PAL['name']}_{'up' if up else 'down'}_v3.png"
     try:
         pm = QPixmap(24, 24)
         pm.fill(Qt.transparent)
@@ -337,7 +484,7 @@ def build_qpalette() -> QPalette:
     p.setColor(QPalette.Text, c(PAL["text"]))
     p.setColor(QPalette.Button, c(PAL["raised"]))
     p.setColor(QPalette.ButtonText, c(PAL["text"]))
-    p.setColor(QPalette.ToolTipBase, c(PAL["raised"]))
+    p.setColor(QPalette.ToolTipBase, c(PAL["surface"]))
     p.setColor(QPalette.ToolTipText, c(PAL["text"]))
     p.setColor(QPalette.Highlight, c(PAL["btn"]))
     p.setColor(QPalette.HighlightedText, c(PAL["on_accent"]))
@@ -363,6 +510,16 @@ def set_prop(widget: QWidget, name: str, value: Any) -> None:
     widget.setProperty(name, value)
     widget.style().unpolish(widget)
     widget.style().polish(widget)
+
+
+def set_prop_deep(widget: QWidget, name: str, value: Any) -> None:
+    """Like set_prop, but also re-polishes the children (needed for `Parent[prop="x"] Child` selectors)."""
+    if widget.property(name) == value:
+        return
+    widget.setProperty(name, value)
+    for w in [widget, *widget.findChildren(QWidget)]:
+        w.style().unpolish(w)
+        w.style().polish(w)
 
 
 def apply_dark_titlebar(widget: QWidget, dark: bool) -> None:
@@ -410,13 +567,13 @@ class ElidedLabel(QLabel):
         p.setFont(self.font())
         rect = self.contentsRect()
         text = QFontMetrics(self.font()).elidedText(self.text(), self._mode, rect.width())
-        p.drawText(rect, int(Qt.AlignLeft | Qt.AlignVCenter), text)
+        p.drawText(rect, int(self.alignment()), text)
 
 
 class ToggleSwitch(QCheckBox):
-    """Toggle-style checkbox: pill track + knob, text wraps instead of widening the layout."""
+    """Pill toggle: label on the left (wraps instead of widening the layout), switch on the right."""
 
-    TRACK_W, TRACK_H, GAP, PAD = 36, 20, 10, 4
+    TRACK_W, TRACK_H, GAP, PAD = 38, 22, 12, 4
 
     def __init__(self, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -448,23 +605,22 @@ class ToggleSwitch(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         on, enabled = self.isChecked(), self.isEnabled()
-        p.setOpacity(1.0 if enabled else 0.45)
-        track_y = self.PAD
+        p.setPen(QColor(PAL["text"] if enabled else PAL["dim_hex"]))
+        text_rect = QRect(0, self.PAD, self._text_width(self.width()), self.height() - 2 * self.PAD)
+        p.drawText(text_rect, int(Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap), self.text())
+        p.setOpacity(1.0 if enabled else 0.5)
+        x0, y0 = self.width() - self.TRACK_W, self.PAD
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(PAL["accent"] if on else PAL["track"]))
-        p.drawRoundedRect(0, track_y, self.TRACK_W, self.TRACK_H, self.TRACK_H / 2, self.TRACK_H / 2)
+        p.setBrush(QColor(PAL["accent"] if on else PAL["switch_off"]))
+        p.drawRoundedRect(QRectF(x0, y0, self.TRACK_W, self.TRACK_H), self.TRACK_H / 2, self.TRACK_H / 2)
         d = self.TRACK_H - 6
-        x = self.TRACK_W - d - 3 if on else 3
+        x = x0 + (self.TRACK_W - d - 3 if on else 3)
         p.setBrush(QColor("#FFFFFF"))
-        p.drawEllipse(x, track_y + 3, d, d)
+        p.drawEllipse(QRectF(x, y0 + 3, d, d))
         if self.hasFocus():
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(PAL["accent_hover"]), 1.5))
-            p.drawRoundedRect(-2, track_y - 2, self.TRACK_W + 4, self.TRACK_H + 4, 12, 12)
-        p.setOpacity(1.0)
-        p.setPen(QColor(PAL["text"] if enabled else PAL["dim"]))
-        rect = self.rect().adjusted(self.TRACK_W + self.GAP, self.PAD, 0, -self.PAD)
-        p.drawText(rect, int(Qt.AlignVCenter | Qt.TextWordWrap), self.text())
+            p.setPen(QPen(QColor(PAL["accent_fg"]), 1.5))
+            p.drawRoundedRect(QRectF(x0 - 2, y0 - 2, self.TRACK_W + 4, self.TRACK_H + 4), 13, 13)
 
 
 def wrapped_label(text: str, name: str = "hint") -> QLabel:
@@ -515,7 +671,7 @@ class GripHandle(QSplitterHandle):
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         active = self._hover or (QApplication.mouseButtons() & Qt.LeftButton and self.underMouse())
-        p.setBrush(QColor(PAL["accent"] if active else PAL["track"]))
+        p.setBrush(QColor(PAL["accent"] if active else PAL["border"]))
         r = self.rect()
         if self.orientation() == Qt.Horizontal:
             length = min(48, max(0, r.height() - 16))
@@ -549,7 +705,7 @@ class Bridge(QObject):
 class MotionEngine(QObject):
     """ONE shared 30 fps timer for every custom-painted effect.
 
-    Everything animated (petals, speed lines, SVG sprites) is paused whenever the window is minimised/hidden,
+    Everything animated (SVG sprites, backdrop art, gauge easing) is paused whenever the window is minimised/hidden,
     while it is being resized, or when "Reduce motion" is on.
     """
 
@@ -728,306 +884,6 @@ class AnimatedSvg(QWidget):
         self.sprite.paint(p, QRectF(self.rect()))
 
 
-class KitsuMascot(QWidget):
-    """The Kitsu mascot; swaps SVG states with a 150 ms opacity cross-fade (paint only, no geometry)."""
-
-    STATES = ("idle", "working", "alert", "success", "error")
-
-    def __init__(self, size: int, engine: MotionEngine, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setFixedSize(size, size)
-        self.sprites = {s: SvgSprite(anim_path(f"kitsu_{s}.svg"), self) for s in self.STATES}
-        for sp in self.sprites.values():
-            sp.changed.connect(self._on_changed)
-        self.state = "idle"
-        self._prev: str | None = None
-        self._t = 1.0
-        self._allowed = True
-        self._reset = False
-        self._shown = False
-        self._fade = QVariantAnimation(self)
-        self._fade.setDuration(150)
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.valueChanged.connect(self._on_fade)
-        self._fade.finished.connect(self._on_fade_done)
-        engine.add_sprite(self)
-        self.setAccessibleName("Kitsu mascot")
-        self.setVisible(self.any_valid())
-
-    def any_valid(self) -> bool:
-        return any(s.valid for s in self.sprites.values())
-
-    def setVisible(self, visible: bool) -> None:  # noqa: N802
-        super().setVisible(visible and self.any_valid())
-
-    def _sprite(self, state: str | None) -> SvgSprite | None:
-        if state is None:
-            return None
-        sp = self.sprites.get(state)
-        if sp is not None and sp.valid:
-            return sp
-        idle = self.sprites["idle"]
-        return idle if idle.valid else None
-
-    def setState(self, state: str, animate: bool = True) -> None:  # noqa: N802
-        if state not in self.sprites or state == self.state:
-            return
-        self._prev, self.state = self.state, state
-        self.setToolTip({"idle": "Kitsu is resting", "working": "Kitsu is working", "alert": "Kitsu needs you",
-                         "success": "All done!", "error": "Something went wrong"}.get(state, ""))
-        if animate and not REDUCE_MOTION and self._shown:
-            self._t = 0.0
-            self._fade.stop()
-            self._fade.start()
-        else:
-            self._fade.stop()
-            self._t, self._prev = 1.0, None
-        self._apply()
-        self.update()
-
-    def _on_fade(self, v: Any) -> None:
-        self._t = float(v)
-        self.update()
-
-    def _on_fade_done(self) -> None:
-        self._t, self._prev = 1.0, None
-        self._apply()
-        self.update()
-
-    def _on_changed(self) -> None:
-        if self._shown:
-            self.update()
-
-    def _apply(self) -> None:
-        active = {self.state, self._prev}
-        for name, sp in self.sprites.items():
-            sp.set_playing(self._allowed and self._shown and name in active, self._reset and not self._allowed)
-
-    def setMotion(self, allowed: bool, reset: bool = False) -> None:  # noqa: N802
-        self._allowed, self._reset = allowed, reset
-        self._apply()
-
-    def showEvent(self, e: Any) -> None:  # noqa: N802
-        self._shown = True
-        self._apply()
-        super().showEvent(e)
-
-    def hideEvent(self, e: Any) -> None:  # noqa: N802
-        self._shown = False
-        self._apply()
-        super().hideEvent(e)
-
-    def paintEvent(self, e: Any) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        r = QRectF(self.rect())
-        prev, cur = self._sprite(self._prev), self._sprite(self.state)
-        if prev is not None and self._t < 1.0 and prev is not cur:
-            p.setOpacity(1.0 - self._t)
-            prev.paint(p, r)
-        if cur is not None:
-            p.setOpacity(self._t if prev is not None and prev is not cur else 1.0)
-            cur.paint(p, r)
-
-
-class PetalLayer(QWidget):
-    """Sakura petals drifting across the header. Mouse-transparent; driven by the shared MotionEngine."""
-
-    SIZES = (10, 14, 19)
-    COUNT = 8
-
-    def __init__(self, parent: QWidget, engine: MotionEngine) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_NoSystemBackground)
-        self._engine = engine
-        self._rng = random.Random(7)
-        self._opacity = 0.18
-        self._pix: list[QPixmap] = self._prerender()
-        self.valid = bool(self._pix)
-        self._petals: list[dict[str, Any]] = []
-        self._t = 0.0
-        if self.valid:
-            engine.add_consumer(self)
-        else:
-            self.hide()
-
-    def _prerender(self) -> list[QPixmap]:
-        path = anim_path("petal.svg")
-        if not os.path.exists(path):
-            return []
-        r = QSvgRenderer(path)
-        if not r.isValid():
-            return []
-        dpr = max(1.0, self.devicePixelRatioF())
-        out = []
-        for s in self.SIZES:
-            px = int(round(s * dpr))
-            pm = QPixmap(px, px)
-            pm.fill(Qt.transparent)
-            p = QPainter(pm)
-            p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            r.render(p)
-            p.end()
-            pm.setDevicePixelRatio(dpr)
-            out.append(pm)
-        return out
-
-    def set_theme(self, dark: bool) -> None:
-        self._opacity = 0.18  # subtle & secondary in both themes
-        self.update()
-
-    def wants(self) -> bool:
-        return self.valid and self.isVisible()
-
-    def showEvent(self, e: Any) -> None:  # noqa: N802
-        super().showEvent(e)
-        self._engine.refresh()
-
-    def _spawn(self, p: dict[str, Any], initial: bool) -> None:
-        rng = self._rng
-        w, h = max(1, self.width()), max(1, self.height())
-        if initial:
-            p["x"], p["y"] = rng.uniform(-10, w), rng.uniform(-10, h)
-        elif rng.random() < 0.6:  # respawn on the left edge
-            p["x"], p["y"] = -24.0, rng.uniform(-h * 0.5, h * 0.8)
-        else:                      # ...or the top edge
-            p["x"], p["y"] = rng.uniform(-24, w * 0.8), -24.0
-        p.update(vx=rng.uniform(22, 42), vy=rng.uniform(7, 15), phase=rng.uniform(0, 6.28),
-                 freq=rng.uniform(0.6, 1.3), amp=rng.uniform(5, 12), rot=rng.uniform(0, 360),
-                 rv=rng.uniform(-40, 40), size=rng.randrange(len(self.SIZES)), alpha=rng.uniform(0.6, 1.0),
-                 last=QRect())
-
-    def _ensure(self) -> None:
-        if not self._petals and self.width() > 0:
-            for _ in range(self.COUNT):
-                p: dict[str, Any] = {}
-                self._spawn(p, True)
-                self._petals.append(p)
-
-    def _pos(self, p: dict[str, Any]) -> tuple[float, float]:
-        import math
-        return p["x"] + math.sin(p["phase"] + self._t * p["freq"]) * p["amp"], p["y"]
-
-    def tick(self, dt: float) -> None:
-        self._ensure()
-        self._t += dt
-        w, h = self.width(), self.height()
-        for p in self._petals:
-            p["x"] += p["vx"] * dt
-            p["y"] += p["vy"] * dt
-            p["rot"] = (p["rot"] + p["rv"] * dt) % 360
-            if p["x"] > w + 24 or p["y"] > h + 24:
-                self._spawn(p, False)
-            x, y = self._pos(p)
-            r = int(self.SIZES[p["size"]] * 1.5) + 4
-            new = QRect(int(x - r / 2), int(y - r / 2), r, r)
-            self.update(new.united(p["last"]) if not p["last"].isNull() else new)  # dirty rects only
-            p["last"] = new
-
-    def resizeEvent(self, e: Any) -> None:  # noqa: N802
-        super().resizeEvent(e)
-        self._ensure()
-
-    def paintEvent(self, e: Any) -> None:  # noqa: N802
-        if not self.valid:
-            return
-        self._ensure()
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        for pt in self._petals:
-            x, y = self._pos(pt)
-            s = self.SIZES[pt["size"]]
-            p.save()
-            p.setOpacity(self._opacity * pt["alpha"])
-            p.translate(x, y)
-            p.rotate(pt["rot"])
-            p.drawPixmap(QPointF(-s / 2, -s / 2), self._pix[pt["size"]])
-            p.restore()
-
-
-class PetalHost(QWidget):
-    """Header row container; the PetalLayer sits above its children."""
-
-    def __init__(self, engine: MotionEngine) -> None:
-        super().__init__()
-        self.layer = PetalLayer(self, engine)
-
-    def resizeEvent(self, e: Any) -> None:  # noqa: N802
-        super().resizeEvent(e)
-        self.layer.setGeometry(self.rect())
-        self.layer.raise_()
-
-
-class SpeedLineProgress(QProgressBar):
-    """QProgressBar with an overlay of thin light streaks moving left -> right inside the chunk."""
-
-    SPACING = 22.0
-
-    def __init__(self, engine: MotionEngine, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._active = False
-        self._phase = 0.0
-        self._overlay = _SpeedOverlay(self)
-        engine.add_consumer(self)
-        self._engine = engine
-
-    def setStreaking(self, on: bool) -> None:  # noqa: N802
-        if on == self._active:
-            return
-        self._active = on
-        self._overlay.update()
-        self._engine.refresh()
-
-    def wants(self) -> bool:
-        return self._active and self.isVisible()
-
-    def tick(self, dt: float) -> None:
-        self._phase = (self._phase + dt * 80.0) % self.SPACING
-        self._overlay.update()
-
-    def resizeEvent(self, e: Any) -> None:  # noqa: N802
-        super().resizeEvent(e)
-        self._overlay.setGeometry(self.rect())
-
-    def paint_streaks(self, p: QPainter) -> None:
-        span = self.maximum() - self.minimum()
-        if not self._active or span <= 0:
-            return
-        frac = (self.value() - self.minimum()) / span
-        inner = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        w = inner.width() * frac
-        if w < 4:
-            return
-        chunk = QRectF(inner.x(), inner.y(), w, inner.height())
-        clip = QPainterPath()
-        clip.addRoundedRect(chunk, 5, 5)
-        p.setClipPath(clip)
-        pen = QPen(QColor(21, 27, 38, 70) if PAL["name"] == "Dark" else QColor(255, 255, 255, 120), 1.4)
-        pen.setCapStyle(Qt.RoundCap)
-        p.setPen(pen)
-        x = chunk.x() - self.SPACING + self._phase
-        top, bot = chunk.y(), chunk.bottom()
-        while x < chunk.right() + 8:
-            p.drawLine(QPointF(x, bot), QPointF(x + 7, top))
-            x += self.SPACING
-
-
-class _SpeedOverlay(QWidget):
-    def __init__(self, bar: SpeedLineProgress) -> None:
-        super().__init__(bar)
-        self._bar = bar
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_NoSystemBackground)
-
-    def paintEvent(self, e: Any) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        self._bar.paint_streaks(p)
-
-
 class PrimaryButton(QPushButton):
     """Accent button with a 120 ms hover colour transition (custom-painted background)."""
 
@@ -1067,21 +923,21 @@ class PrimaryButton(QPushButton):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         if not self.isEnabled():
-            p.setPen(QPen(QColor(PAL["border"]), 1))
-            p.setBrush(QColor(PAL["raised"]))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(PAL["soft"]))
         else:
             col = mix_color(PAL["btn"], PAL["btn_hover"], self._t)
             if self.isDown():
                 col = col.darker(112)
             p.setPen(Qt.NoPen)
             p.setBrush(col)
-        p.drawRoundedRect(r, 4, 4)
+        p.drawRoundedRect(r, 8, 8)
         if self.hasFocus() and self.isEnabled():
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(PAL["blue"]), 1.5))
-            p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), 5, 5)
+            p.setPen(QPen(QColor(PAL["accent_fg"]), 1.5))
+            p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), 9, 9)
         p.end()
-        super().paintEvent(e)  # QSS draws the (transparent) box + text on top
+        super().paintEvent(e)  # QSS draws the (transparent) box + icon + text on top
 
 
 class CountUpLabel(QLabel):
@@ -1124,25 +980,38 @@ class CountUpLabel(QLabel):
 
 
 class MetricCard(QFrame):
-    """Metric card with a 2 px accent line along its (rounded) top edge."""
+    """Rounded metric card; the highlighted one is painted as a deep gradient with light text."""
 
-    def __init__(self, accent_key: str = "yellow", parent: QWidget | None = None) -> None:
+    def __init__(self, highlight: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("metricCard")
-        self._key = accent_key
+        self.highlight = highlight
+        self.setProperty("hl", highlight)
+
+    def resizeEvent(self, e: Any) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        set_prop_deep(self, "tight", self.width() < 245)  # narrower cards use a slightly smaller title
 
     def paintEvent(self, e: Any) -> None:  # noqa: N802
-        super().paintEvent(e)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
-        p.setClipPath(path)
-        p.fillRect(QRectF(0, 0, self.width(), 2.5), QColor(PAL[self._key]))
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if self.highlight:
+            g = QLinearGradient(r.topLeft(), r.bottomRight())
+            g.setColorAt(0.0, QColor(PAL["hl_a"]))
+            g.setColorAt(1.0, QColor(PAL["hl_b"]))
+            p.setBrush(QBrush(g))
+            p.setPen(QPen(mix_color(PAL["border"], PAL["accent"], 0.45), 1) if PAL["name"] == "Dark" else Qt.NoPen)
+        else:
+            p.setBrush(QColor(PAL["surface"]))
+            p.setPen(QPen(QColor(PAL["border"]), 1))
+        p.drawRoundedRect(r, 14, 14)
 
 
 class PulseBadge(QLabel):
-    """Status badge with a short success pulse (colour ring + wash) driven by a QPropertyAnimation."""
+    """Header status pill: coloured dot + text, with a short success pulse (ring + wash)."""
+
+    DOT = {"idle": "success", "ok": "success", "running": "accent", "warn": "warning", "error": "danger"}
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -1170,138 +1039,226 @@ class PulseBadge(QLabel):
 
     def paintEvent(self, e: Any) -> None:  # noqa: N802
         super().paintEvent(e)
-        if self._pulse <= 0.001:
-            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(PAL[self.DOT.get(str(self.property("state")), "success")]))
+        p.drawEllipse(QPointF(15, r.height() / 2), 4, 4)
+        if self._pulse <= 0.001:
+            return
         c = QColor(PAL["success"])
         wash = QColor(c)
         wash.setAlphaF(0.28 * self._pulse)
-        p.setPen(Qt.NoPen)
         p.setBrush(wash)
-        r = QRectF(self.rect())
-        p.drawRoundedRect(r, 4, 4)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         c.setAlphaF(min(1.0, self._pulse * 1.2))
         p.setPen(QPen(c, 2))
         p.setBrush(Qt.NoBrush)
         inset = 1.0 + (1.0 - self._pulse) * 2.0
-        p.drawRoundedRect(r.adjusted(inset, inset, -inset, -inset), 3, 3)
+        p.drawRoundedRect(r.adjusted(inset, inset, -inset, -inset), r.height() / 2 - inset, r.height() / 2 - inset)
 
 
-class ThemeButton(QAbstractButton):
-    """32 px round theme toggle: animated sun (in dark mode) / moon (in light mode)."""
+class IconTile(QLabel):
+    """Small soft-tinted rounded tile holding a themed icon (metric cards, card titles, empty states)."""
 
-    contextRequested = Signal(object)
-
-    def __init__(self, engine: MotionEngine, parent: QWidget | None = None) -> None:
+    def __init__(self, icon: str, size: int = 34, icon_size: int = 18, kind: str = "soft", parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(32, 32)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self._dark = True
-        self._hover = False
-        self._allowed = True
-        self._reset = False
-        self.sun = SvgSprite(anim_path("theme_sun.svg"), self)
-        self.moon = SvgSprite(anim_path("theme_moon.svg"), self)
-        for sp in (self.sun, self.moon):
-            sp.changed.connect(self._on_changed)
-        engine.add_sprite(self)
-        self.setAttribute(Qt.WA_Hover, True)
+        self.setObjectName("iconTile")
+        self.setProperty("kind", kind)
+        self.setFixedSize(size, size)
+        self.setAlignment(Qt.AlignCenter)
+        bind_icon(self, icon, "white" if kind == "hl" else "accent", icon_size)
 
-    def setDark(self, dark: bool) -> None:  # noqa: N802
-        self._dark = dark
-        self._apply()
-        self.update()
 
-    def _on_changed(self) -> None:
-        if self.isVisible():
+class StepChip(QWidget):
+    """Progress stage chip: icon + label on a soft pill. States: idle / active / done."""
+
+    def __init__(self, text: str, icon: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._text, self._icon, self._state = text, icon, "idle"
+        f = QFont(self.font())
+        f.setPointSizeF(9.0)
+        f.setWeight(QFont.Medium)
+        self.setFont(f)
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setAccessibleName(f"{text} stage")
+
+    def state(self) -> str:
+        return self._state
+
+    def setState(self, state: str) -> None:  # noqa: N802
+        if state != self._state:
+            self._state = state
             self.update()
 
-    def _apply(self) -> None:
-        vis = self.isVisible()
-        self.sun.set_playing(self._allowed and vis and self._dark, self._reset and not self._allowed)
-        self.moon.set_playing(self._allowed and vis and not self._dark, self._reset and not self._allowed)
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(12 + 14 + 7 + self.fontMetrics().horizontalAdvance(self._text) + 12, 28)
 
-    def setMotion(self, allowed: bool, reset: bool = False) -> None:  # noqa: N802
-        self._allowed, self._reset = allowed, reset
-        self._apply()
-
-    def showEvent(self, e: Any) -> None:  # noqa: N802
-        super().showEvent(e)
-        self._apply()
-
-    def hideEvent(self, e: Any) -> None:  # noqa: N802
-        super().hideEvent(e)
-        self.sun.set_playing(False)
-        self.moon.set_playing(False)
-
-    def enterEvent(self, e: Any) -> None:  # noqa: N802
-        self._hover = True
-        self.update()
-        super().enterEvent(e)
-
-    def leaveEvent(self, e: Any) -> None:  # noqa: N802
-        self._hover = False
-        self.update()
-        super().leaveEvent(e)
-
-    def contextMenuEvent(self, e: Any) -> None:  # noqa: N802
-        self.contextRequested.emit(e.globalPos())
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
 
     def paintEvent(self, e: Any) -> None:  # noqa: N802
         p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        ring = self._hover or self.hasFocus()
-        p.setBrush(QColor(PAL["raised"]))
-        p.setPen(QPen(QColor(PAL["accent"] if ring else PAL["border"]), 1.5 if self.hasFocus() else 1))
-        p.drawEllipse(r)
-        sp = self.sun if self._dark else self.moon
-        if sp.valid:
-            sp.paint(p, QRectF(self.rect()).adjusted(6, 6, -6, -6))
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        if self._state == "active":
+            bg, fg, icon = QColor(PAL["accent_soft"]), PAL["accent_fg"], self._icon
+        elif self._state == "done":
+            bg = QColor(PAL["success"])
+            bg.setAlphaF(0.14)
+            fg, icon = PAL["success_fg"], "check"
         else:
-            p.setPen(QColor(PAL["accent_fg"]))
-            p.drawText(self.rect(), int(Qt.AlignCenter), "☀" if self._dark else "☾")
+            bg, fg, icon = QColor(PAL["soft"]), PAL["muted"], self._icon
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(QRectF(self.rect()), 8, 8)
+        pm = icon_pixmap(icon, fg, 14, 2.2)
+        p.drawPixmap(QPointF(12, (self.height() - 14) / 2), pm)
+        p.setPen(QColor(fg))
+        p.drawText(QRect(12 + 14 + 7, 0, self.width() - 33, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft), self._text)
 
 
-class EmptyState(QWidget):
-    """Summary-tab empty state: themed illustration, Kitsu on top, friendly text."""
+class GaugeTile(QWidget):
+    """Radial gauge: 24 short tick segments on a ~240 degree arc, filled in the accent gradient up to the percentage."""
 
-    def __init__(self, engine: MotionEngine, dark: bool, text: str, mode: str = "full") -> None:
-        super().__init__()
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+    TICKS = 24
+    START, SWEEP = 190.0, 200.0
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._k = 1.0
+        self.setFixedSize(210, 125)
+        self._shown = 0.0
+        self._target = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(450)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+        self.setAccessibleName("Overall progress")
+
+    def percent(self) -> float:
+        return self._target
+
+    def setScale(self, k: float) -> None:  # noqa: N802
+        """Compact mode (short windows) draws the same gauge smaller."""
+        if abs(k - self._k) > 0.001:
+            self._k = k
+            self.setFixedSize(int(round(210 * k)), int(round(125 * k)))
+            self.update()
+
+    def setPercent(self, pct: float, animate: bool = True) -> None:  # noqa: N802
+        pct = max(0.0, min(100.0, float(pct)))
+        self._anim.stop()
+        self._target = pct
+        if not animate or REDUCE_MOTION or not self.isVisible() or abs(pct - self._shown) < 0.5:
+            self._shown = pct
+            self.update()
+            return
+        self._anim.setStartValue(self._shown)
+        self._anim.setEndValue(pct)
+        self._anim.start()
+
+    def _on_anim(self, v: Any) -> None:
+        self._shown = float(v)
+        self.update()
+
+    def paintEvent(self, e: Any) -> None:  # noqa: N802
+        import math
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        p.scale(self._k, self._k)
+        r = QRectF(0.5, 0.5, 209.0, 124.0)
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0.0, QColor(PAL["gauge_a"]))
+        g.setColorAt(1.0, QColor(PAL["gauge_b"]))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(r, 14, 14)
+        cx, cy, outer, length = r.width() / 2 + 0.5, 90.0, 82.0, 14.0
+        frac = self._shown / 100.0 * self.TICKS
+        for i in range(self.TICKS):
+            ang = math.radians(self.START - i * self.SWEEP / (self.TICKS - 1))
+            dx, dy = math.cos(ang), -math.sin(ang)
+            on = i + 0.5 < frac
+            col = mix_color(PAL["grad_a"], PAL["grad_b"], i / (self.TICKS - 1)) if on else QColor(PAL["gauge_off"])
+            pen = QPen(col, 4.6)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(cx + dx * (outer - length), cy + dy * (outer - length)), QPointF(cx + dx * outer, cy + dy * outer))
+        f = QFont(self.font())
+        f.setPointSizeF(22.0)
+        f.setWeight(QFont.Bold)
+        p.setFont(f)
+        p.setPen(QColor(PAL["text"]))
+        p.drawText(QRectF(cx - 60, cy - 46, 120, 38), int(Qt.AlignCenter), f"{int(round(self._shown))}%")
+        f2 = QFont(self.font())
+        f2.setPointSizeF(7.5)
+        f2.setWeight(QFont.Bold)
+        f2.setLetterSpacing(QFont.AbsoluteSpacing, 1.6)
+        p.setFont(f2)
+        p.setPen(QColor(PAL["accent_fg"]))
+        p.drawText(QRectF(cx - 60, cy - 8, 120, 18), int(Qt.AlignCenter), "COMPLETE")
+
+
+class EmptyNotice(QWidget):
+    """Centered empty state: soft icon tile, semibold title, muted explanation."""
+
+    def __init__(self, icon: str, title: str, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 10 if mode != "full" else 18, 0, 10 if mode != "full" else 18)
-        lay.setSpacing(6)
-        if mode == "mini":  # short card: just Kitsu + the line of text, no illustration
-            kit = AnimatedSvg(anim_path("kitsu_idle.svg"), engine)
-            kit.setFixedSize(56, 56)
-            if kit.valid:
-                lay.addWidget(kit, 0, Qt.AlignHCenter)
-        elif mode == "text":
-            lay.setContentsMargins(0, 6, 0, 6)
-        else:
-            aw, ah, kk = (224, 140, 62) if mode == "compact" else (320, 200, 88)
-            path = anim_path(f"empty_state-{'dark' if dark else 'light'}.svg")
-            if not os.path.exists(path):
-                path = anim_path("empty_state.svg")
-            self.art = AnimatedSvg(path, engine)
-            self.art.setFixedSize(aw, ah)
-            self.kitsu = AnimatedSvg(anim_path("kitsu_idle.svg"), engine, self.art)
-            self.kitsu.setFixedSize(kk, kk)
-            self.kitsu.move((aw - kk) // 2, ah - kk - int(26 * ah / 200))
-            self.kitsu.setVisible(self.kitsu.valid)
-            if self.art.valid:
-                lay.addWidget(self.art, 0, Qt.AlignHCenter)
-            else:
-                self.art.setParent(None)
-                self.art.deleteLater()
-        lbl = QLabel(text)
-        lbl.setObjectName("emptyText")
-        lbl.setAlignment(Qt.AlignCenter)
-        lbl.setWordWrap(True)
-        lay.addWidget(lbl)
+        lay.setContentsMargins(12, 4, 12, 4)
+        lay.setSpacing(3)
+        lay.addStretch(1)
+        self.tile = IconTile(icon, 40, 19)
+        lay.addWidget(self.tile, 0, Qt.AlignHCenter)
+        lay.addSpacing(4)
+        self.title_lbl = QLabel(title)
+        self.title_lbl.setObjectName("emptyTitle")
+        self.title_lbl.setAlignment(Qt.AlignCenter)
+        self.text_lbl = QLabel(text)
+        self.text_lbl.setObjectName("emptyText")
+        self.text_lbl.setAlignment(Qt.AlignCenter)
+        self.text_lbl.setWordWrap(True)
+        lay.addWidget(self.title_lbl)
+        lay.addWidget(self.text_lbl)
+        lay.addStretch(1)
+
+    def resizeEvent(self, e: Any) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        h = self.height()  # short log areas drop the decoration first, then the explanation
+        self.tile.setVisible(h >= 92)
+        self.text_lbl.setVisible(h >= 56)
+
+
+class LogPane(QFrame):
+    """Bordered rounded box around a log view; shows an empty-state notice while the log has no lines."""
+
+    def __init__(self, box: QPlainTextEdit, icon: str, title: str, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("logPane")
+        self.box = box
+        lay = QStackedLayout(self)
+        lay.setStackingMode(QStackedLayout.StackAll)
+        lay.setContentsMargins(1, 1, 1, 1)
+        self.notice = EmptyNotice(icon, title, text)
+        self.notice.setAttribute(Qt.WA_TransparentForMouseEvents)
+        lay.addWidget(box)
+        lay.addWidget(self.notice)
+        lay.setCurrentWidget(self.notice)
+        box.textChanged.connect(self._sync)
+        self._sync()
+
+    def _sync(self) -> None:
+        self.notice.setVisible(self.box.document().isEmpty())
+
+
+def style_popup(menu: QMenu) -> QMenu:
+    """Frameless translucent popup so the QSS border-radius shows as real rounded corners."""
+    menu.setWindowFlag(Qt.FramelessWindowHint, True)
+    menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+    menu.setAttribute(Qt.WA_TranslucentBackground, True)
+    return menu
 
 
 class SparkleOverlay(AnimatedSvg):
@@ -1339,100 +1296,6 @@ class SparkleOverlay(AnimatedSvg):
         self.deleteLater()
 
 
-class HazardStripe(QWidget):
-    """3 px hazard-stripe line (assets/anim/hazard_stripe.svg rendered once to a pixmap and used as a brush)."""
-
-    def __init__(self, height: int = 3, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedHeight(height)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._h = height
-        self._pm = self._tile()
-
-    def _tile(self) -> QPixmap:
-        dpr = max(1.0, self.devicePixelRatioF())
-        path = anim_path("hazard_stripe.svg")
-        pm: QPixmap | None = None
-        if os.path.exists(path):
-            r = QSvgRenderer(path)
-            if r.isValid():
-                vb = r.viewBoxF().size()
-                aspect = vb.width() / vb.height() if vb.height() else 8.0
-                w = max(1, int(round(self._h * aspect)))
-                pm = QPixmap(int(round(w * dpr)), int(round(self._h * dpr)))
-                pm.fill(Qt.transparent)
-                p = QPainter(pm)
-                p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-                r.render(p)
-                p.end()
-                pm.setDevicePixelRatio(dpr)
-        if pm is None:  # procedural fallback: yellow / ink diagonal stripes
-            pm = QPixmap(int(12 * dpr), int(self._h * dpr))
-            pm.fill(QColor("#F5C518"))
-            p = QPainter(pm)
-            p.scale(dpr, dpr)
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#151B26"))
-            for x in (0, 12):
-                p.drawPolygon([QPointF(x - 2, self._h), QPointF(x + 2, 0), QPointF(x + 6, 0), QPointF(x + 2, self._h)])
-            p.end()
-            pm.setDevicePixelRatio(dpr)
-        return pm
-
-    def paintEvent(self, e: Any) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.fillRect(self.rect(), QBrush(self._pm))
-
-
-class DotsWidget(QWidget):
-    """Three tiny decorative window-chrome dots (ochre / blue / red). Not buttons."""
-
-    COLORS = ("#B9A361", "#4C7BD9", "#C8505A")
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(3 * 10 + 2 * 6, 10)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-
-    def paintEvent(self, e: Any) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        for i, c in enumerate(self.COLORS):
-            p.setBrush(QColor(c))
-            p.drawEllipse(QRectF(i * 16, 0, 10, 10))
-
-
-class EmblemLabel(QWidget):
-    """Footer emblem (emblem.svg in dark mode, emblem-dark-ink.svg in light mode)."""
-
-    def __init__(self, size: int = 22, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(size, size)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._dark = SvgSprite(anim_path("emblem.svg"), self, fps=10)
-        self._light = SvgSprite(anim_path("emblem-dark-ink.svg"), self, fps=10)
-        if not self._light.valid:
-            self._light = self._dark
-        for sp in {id(self._dark): self._dark, id(self._light): self._light}.values():
-            sp.changed.connect(self.update)
-        self.setVisible(self._dark.valid)
-
-    def setVisible(self, visible: bool) -> None:  # noqa: N802
-        super().setVisible(visible and self._dark.valid)
-
-    def setMotion(self, allowed: bool, reset: bool = False) -> None:  # noqa: N802
-        for sp in {id(self._dark): self._dark, id(self._light): self._light}.values():
-            sp.set_playing(allowed and self.isVisible(), reset and not allowed)
-
-    def paintEvent(self, e: Any) -> None:  # noqa: N802
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        (self._dark if PAL["name"] == "Dark" else self._light).paint(p, QRectF(self.rect()))
-
-
 class BackdropCard(QFrame):
     """The log/tabs card. Paints an optional backdrop illustration BEHIND its content (bottom-right/left).
 
@@ -1444,6 +1307,7 @@ class BackdropCard(QFrame):
 
     def __init__(self, engine: MotionEngine, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.art_bounds: QWidget | None = None
         self.setObjectName("card")
         self.mode = "default"
         self.path = ""
@@ -1526,21 +1390,30 @@ class BackdropCard(QFrame):
             return self._image.width() / self._image.height()
         return 1.0
 
+    def _bounds(self) -> QRect:
+        """Area the art may occupy: the art_bounds widget (e.g. the log tabs) so it never sits behind controls."""
+        if self.art_bounds is not None and self.art_bounds.isVisible():
+            return self.art_bounds.geometry()
+        return self.rect()
+
     def _target_size(self) -> tuple[int, int]:
-        h = max(220.0, min(520.0, self.height() * 0.85))
-        h = min(h, self.height() - 8.0)
+        b = self._bounds()
+        h = max(220.0, min(520.0, b.height() * 0.85))
+        h = min(h, b.height() - 8.0)
         w = h * self._aspect()
-        max_w = self.width() * 0.7
+        max_w = b.width() * 0.7
         if w > max_w:
             w, h = max_w, max_w / self._aspect()
         return max(1, int(w)), max(1, int(h))
 
     def _place(self, w: int, h: int) -> QRect:
-        x = self.width() - w - 8 if self.side == "right" else 8
-        return QRect(x, self.height() - h - 4, w, h)
+        b = self._bounds()
+        x = b.right() - w - 8 if self.side == "right" else b.left() + 8
+        return QRect(x, b.bottom() - h - 4, w, h)
 
     def _art_rect(self) -> QRect | None:
-        if not self.has_art() or self.width() < self.MIN_W or self.height() < 200:
+        b = self._bounds()
+        if not self.has_art() or b.width() < self.MIN_W or b.height() < 160:
             return None
         w, h = self._target_size()
         return self._place(w, h)
@@ -1596,7 +1469,7 @@ class BackdropCard(QFrame):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         clip = QPainterPath()
-        clip.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 5, 5)
+        clip.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 13, 13)
         p.setClipPath(clip)
         p.setOpacity(self.effective_opacity())
         if self._sprite is not None:
@@ -1608,6 +1481,26 @@ class BackdropCard(QFrame):
                 sz = self._cache.deviceIndependentSize()
                 r = self._place(int(sz.width()), int(sz.height()))
                 p.drawPixmap(r.topLeft(), self._cache)
+
+
+class WheelGuard(QObject):
+    """App-wide filter: the mouse wheel never changes a combo box, slider or spin box unless the user clicked it first.
+
+    Without this, scrolling the settings panel with the pointer over a dropdown or slider silently changes its value.
+    The wheel event is handed to the nearest scroll area instead, so the panel keeps scrolling.
+    """
+
+    GUARDED = (QComboBox, QAbstractSlider, QAbstractSpinBox)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Wheel or not isinstance(obj, self.GUARDED) or obj.hasFocus():
+            return False
+        parent = obj.parentWidget()
+        while parent is not None and not isinstance(parent, QAbstractScrollArea):
+            parent = parent.parentWidget()
+        if parent is not None:
+            QApplication.sendEvent(parent.verticalScrollBar(), event)
+        return True
 
 
 class NoWheelSpinBox(QSpinBox):
@@ -1916,7 +1809,6 @@ class MainWindow(QMainWindow):
         self._layout_saved = False
         self._first_show = True
         self._toolbar_buttons: dict[QPushButton, tuple[str, str]] = {}
-        self._final_mascot = "idle"
         self._log_filter_text = ""
         self._log_filter_level = "all"
         self._tray: QSystemTrayIcon | None = None
@@ -1958,7 +1850,6 @@ class MainWindow(QMainWindow):
         self._restore_layout()
         self._finalize_tab_order()
         self._apply_theme_now(PAL["name"])
-        self._set_petals(self.act_petals.isChecked())
         self._update_theme_controls()
         self.engine.refresh()
         try:
@@ -1999,13 +1890,9 @@ class MainWindow(QMainWindow):
             t.update()
         self._rerender_logs()
         apply_dark_titlebar(self, name == "Dark")
-        if hasattr(self, "petal_host"):
-            self.petal_host.layer.set_theme(name == "Dark")
-        self._refresh_empty_state()
+        refresh_icons()
         if hasattr(self, "tabs_card"):
             self.tabs_card.update()
-        if hasattr(self, "emblem"):
-            self.emblem.update()
         if hasattr(self, "backdrop_slider") and not self._backdrop_opacity_set:
             self.backdrop_slider.blockSignals(True)
             self.backdrop_slider.setValue(22 if name == "Dark" else 14)
@@ -2044,11 +1931,13 @@ class MainWindow(QMainWindow):
         for mode, act in self.theme_actions.items():
             act.setChecked(mode == self._theme_mode)
         if hasattr(self, "theme_btn"):
-            self.theme_btn.setDark(dark)
+            label = THEME_LABELS[self._theme_mode]
+            self.theme_btn.setText("" if getattr(self, "_theme_compact", False) else label)
+            bind_icon(self.theme_btn, "monitor" if self._theme_mode == "System" else ("moon" if dark else "sun"), "text", 16)
             other = "light" if dark else "dark"
             suffix = f" (following system: {PAL['name'].lower()})" if self._theme_mode == "System" else ""
-            self.theme_btn.setToolTip(f"Switch to {other} theme  (Ctrl+Shift+T){suffix}\nRight-click for System / Dark / Light")
-            self.theme_btn.setAccessibleName(f"Theme: {self._theme_mode}. Switch to {other} theme")
+            self.theme_btn.setToolTip(f"Theme: {label}{suffix}\nToggle with Ctrl+Shift+T (switches to {other} mode)")
+            self.theme_btn.setAccessibleName(f"Theme: {label}. Open theme menu")
 
     def _begin_fade(self) -> QLabel:
         if self._fade_overlay is not None:
@@ -2080,12 +1969,6 @@ class MainWindow(QMainWindow):
         anim.finished.connect(done)
         anim.start()
 
-    def _set_petals(self, on: bool) -> None:
-        self.qsettings.setValue("headerPetals", on)
-        if hasattr(self, "petal_host"):
-            self.petal_host.layer.setVisible(on and self.petal_host.layer.valid)
-            self.engine.refresh()
-
     def _set_reduce_motion(self, on: bool) -> None:
         global REDUCE_MOTION
         REDUCE_MOTION = on
@@ -2093,7 +1976,6 @@ class MainWindow(QMainWindow):
         self.engine.set_reduce(on)
         if hasattr(self, "act_reduce"):
             self.act_reduce.setChecked(on)
-        self._sync_speed_lines()
         self.update()
 
     # ------------------------------------------------------------------- menu
@@ -2103,43 +1985,49 @@ class MainWindow(QMainWindow):
         if keys:
             seqs = [QKeySequence(k) for k in ([keys] if isinstance(keys, str) else keys)]
             act.setShortcuts(seqs)
+            self.addAction(act)  # menus are popped up by the header pills, so the window itself must own the shortcut
         act.triggered.connect(slot)
         if menu is not None:
             menu.addAction(act)
         return act
 
     def _build_menu(self) -> None:
-        bar = self.menuBar()
-        run = bar.addMenu("&Run")
+        """Run / Log / View / Help menus. They are opened by the header's nav pills (no native menu bar)."""
+        self.nav_menus: dict[str, QMenu] = {}
+
+        def new_menu(label: str) -> QMenu:
+            m = style_popup(QMenu(label, self))
+            self.nav_menus[label] = m
+            return m
+
+        run = new_menu("Run")
         self.act_start = self._act("Start", lambda: self._start_run(), ["Ctrl+Return", "Ctrl+Enter"], run)
         self.act_toggle_pause = self._act("Pause", self._toggle_pause, "Ctrl+P", run)
         self.act_stop = self._act("Stop", lambda: self._stop_run(), "Ctrl+.", run)
         run.addSeparator()
         self.act_open_folder = self._act("Open output folder", lambda: self._open_output_folder(), "Ctrl+O", run)
 
-        logm = bar.addMenu("&Log")
+        logm = new_menu("Log")
         self._act("Clear logs", lambda: self._clear_logs(), "Ctrl+L", logm)
         self._act("Save log…", lambda: self._save_log(), "Ctrl+S", logm)
         self._act("Copy log", lambda: self._copy_log(), None, logm)
 
-        view = bar.addMenu("&View")
-        theme_menu = view.addMenu("Theme")
+        view = new_menu("View")
+        self.theme_popup = style_popup(QMenu("Theme", self))  # shared by the View menu and the header dropdown
         group = QActionGroup(self)
         group.setExclusive(True)
         self.theme_actions: dict[str, QAction] = {}
-        for mode, label in (("System", "System (follow Windows)"), ("Dark", "Dark — Dusk"), ("Light", "Light — Washi")):
-            act = QAction(label, self, checkable=True)
+        for mode in ("Light", "Dark", "System"):
+            act = QAction(THEME_LABELS[mode], self, checkable=True)
             group.addAction(act)
-            theme_menu.addAction(act)
+            self.theme_popup.addAction(act)
             act.triggered.connect(lambda _=False, m=mode: self.set_theme_mode(m))
             self.theme_actions[mode] = act
         self.theme_actions[self._theme_mode].setChecked(True)
-        self.theme_popup = theme_menu  # shared by the header button's dropdown / right-click
+        view.addMenu(self.theme_popup)
         self._act("Toggle theme", lambda: self._toggle_theme(), "Ctrl+Shift+T", view)
         self.act_reduce = self._act("Reduce motion", self._set_reduce_motion, None, view, checkable=True)
         self.act_reduce.setChecked(REDUCE_MOTION)
-        self.act_petals = self._act("Header petals", self._set_petals, None, view, checkable=True)
-        self.act_petals.setChecked(bool(self.qsettings.value("headerPetals", True, type=bool)))
         view.addSeparator()
         for i, name in enumerate(("Activity log", "Errors && warnings", "Summary")):
             self._act(name.replace("&&", "&"), lambda _=False, i=i: self.tabs.setCurrentIndex(i), f"Ctrl+{i + 1}", view)
@@ -2147,7 +2035,7 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         self._act("Reset layout", lambda: self._reset_layout(), None, view)
 
-        helpm = bar.addMenu("&Help")
+        helpm = new_menu("Help")
         self.act_check_update = self._act("Check for updates…", lambda: self._check_updates(manual=True), "F5", helpm)
         self._act("Keyboard shortcuts", lambda: self._show_shortcuts(), None, helpm)
         self._act("About", lambda: self._show_about(), None, helpm)
@@ -2158,17 +2046,27 @@ class MainWindow(QMainWindow):
         central.setObjectName("central")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
+        self.root_lay = root
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         root.addWidget(self._build_header())
-        root.addWidget(self._build_toolbar())
+        root.addWidget(self._build_page_head())
+
+        # Narrow windows (< 900 px) move the toolbar card here, above the content (see _apply_tier).
+        self.narrow_toolbar_host = QWidget()
+        nl = QVBoxLayout(self.narrow_toolbar_host)
+        nl.setContentsMargins(16, 12, 16, 0)
+        self.narrow_toolbar_lay = nl
+        self.narrow_toolbar_host.setVisible(False)
+        root.addWidget(self.narrow_toolbar_host)
 
         body = QWidget()
         body_l = QVBoxLayout(body)
-        body_l.setContentsMargins(12, 12, 12, 12)
+        body_l.setContentsMargins(28, 0, 28, 20)
+        self.body_lay = body_l
         self.hsplit = GripSplitter(Qt.Horizontal)
         self.hsplit.setChildrenCollapsible(False)
-        self.hsplit.setHandleWidth(6)
+        self.hsplit.setHandleWidth(16)
         self.hsplit.addWidget(self._build_settings_panel())
         self.hsplit.addWidget(self._build_right_side())
         self.hsplit.setStretchFactor(0, 0)
@@ -2188,59 +2086,56 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        self.petal_host = PetalHost(self.engine)
-        row = QHBoxLayout(self.petal_host)
-        row.setContentsMargins(16, 10, 16, 10)
+        row_host = QWidget()
+        row = QHBoxLayout(row_host)
+        row.setContentsMargins(28, 14, 28, 14)
         row.setSpacing(10)
         mark = QLabel()
-        mark.setFixedSize(30, 30)
+        mark.setObjectName("logoTile")
+        mark.setFixedSize(36, 36)
         mark.setAlignment(Qt.AlignCenter)
-        _mark_pix = QPixmap(resource_path("assets/icon_256.png"))
-        if not _mark_pix.isNull():
-            _mark_pix.setDevicePixelRatio(1.0)
-            mark.setPixmap(_mark_pix.scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        else:
-            mark.setText("B")
-            mark.setObjectName("appMark")
+        bind_icon(mark, "scan", "logo", 20)
         name = QLabel(APP_NAME)
         name.setObjectName("appName")
         self.version_label = QLabel(f"v{APP_VERSION}")
         self.version_label.setObjectName("appVersion")
-        self.subtitle = ElidedLabel("Multi-keyword search  ·  variation dimensions  ·  Excel exports")
-        self.subtitle.setObjectName("subtitle")
+        row.addWidget(mark)
+        row.addSpacing(2)
+        row.addWidget(name)
+        row.addWidget(self.version_label)
+        row.addSpacing(14)
+
+        self.nav_buttons: dict[str, QPushButton] = {}
+        for label, key in (("Run", "Alt+R"), ("Log", "Alt+L"), ("View", "Alt+V"), ("Help", "Alt+H")):
+            b = QPushButton(label)
+            b.setObjectName("navBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setMenu(self.nav_menus[label])
+            b.setShortcut(QKeySequence(key))
+            b.setAccessibleName(f"{label} menu")
+            self.nav_buttons[label] = b
+            row.addWidget(b)
+        row.addStretch(1)
+
         self.status_badge = PulseBadge("Ready")
         self.status_badge.setObjectName("badge")
         self.status_badge.setAlignment(Qt.AlignCenter)
-        self.status_badge.setMinimumSize(130, 26)
-        self.theme_btn = ThemeButton(self.engine)
-        self.theme_btn.clicked.connect(lambda: self._toggle_theme())
-        self.theme_btn.contextRequested.connect(lambda pos: self.theme_popup.exec(pos))
-        self.theme_menu_btn = QToolButton()
-        self.theme_menu_btn.setObjectName("themeArrow")
-        self.theme_menu_btn.setText("▾")
-        self.theme_menu_btn.setFixedSize(18, 32)
-        self.theme_menu_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_menu_btn.setPopupMode(QToolButton.InstantPopup)
-        self.theme_menu_btn.setMenu(self.theme_popup)
-        self.theme_menu_btn.setToolTip("Theme mode: System / Dark / Light")
-        self.theme_menu_btn.setAccessibleName("Theme mode menu")
-        row.addWidget(mark)
-        row.addWidget(name)
-        row.addWidget(self.version_label)
-        row.addSpacing(8)
-        row.addWidget(self.subtitle, 100)
-        row.addStretch(1)
+        self.status_badge.setMinimumHeight(30)
+        self.theme_btn = QPushButton("Light mode")
+        self.theme_btn.setObjectName("themeDrop")
+        self.theme_btn.setCursor(Qt.PointingHandCursor)
+        self.theme_btn.setMenu(self.theme_popup)
+        self.theme_btn.setMinimumHeight(36)
         row.addWidget(self.status_badge)
-        row.addSpacing(2)
+        row.addSpacing(6)
         row.addWidget(self.theme_btn)
-        row.addWidget(self.theme_menu_btn)
-        outer.addWidget(self.petal_host)
+        outer.addWidget(row_host)
 
         # Update banner slot
         self.update_banner = QFrame()
         self.update_banner.setObjectName("updateBanner")
         ub = QHBoxLayout(self.update_banner)
-        ub.setContentsMargins(16, 5, 10, 5)
+        ub.setContentsMargins(28, 6, 22, 6)
         ub.setSpacing(8)
         self.update_text = ElidedLabel("")
         self.update_text.setObjectName("updateText")
@@ -2261,64 +2156,77 @@ class MainWindow(QMainWindow):
         ub.addWidget(btn_close)
         self.update_banner.setVisible(False)
         outer.addWidget(self.update_banner)
-        self.hazard = HazardStripe(3)
-        outer.addWidget(self.hazard)
         return header
 
+    def _build_page_head(self) -> QWidget:
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(28, 26, 28, 20)
+        lay.setSpacing(2)
+        title = QLabel("Capture overview")
+        title.setObjectName("pageTitle")
+        self.subtitle = QLabel("Multi-keyword search  ·  Variation dimensions  ·  Excel exports")
+        self.subtitle.setObjectName("subtitle")
+        lay.addWidget(title)
+        lay.addWidget(self.subtitle)
+        self.page_head = host
+        return host
+
     # ---- toolbar
-    def _tool_button(self, glyph: str, label: str, name: str, slot: Any, keys: str = "") -> QPushButton:
-        btn = PrimaryButton(f"{glyph}  {label}") if name == "primary" else QPushButton(f"{glyph}  {label}")
+    def _tool_button(self, icon: str, label: str, name: str, slot: Any, keys: str = "") -> QPushButton:
+        btn = PrimaryButton(label) if name == "primary" else QPushButton(label)
         if name != "primary":
             btn.setObjectName(name)
         btn.setCursor(Qt.PointingHandCursor)
-        btn.setMinimumHeight(36)
+        btn.setMinimumHeight(38)
         btn.setToolTip(f"{label}  ({keys})" if keys else label)
         btn.setAccessibleName(label)
         btn.clicked.connect(slot)
-        self._toolbar_buttons[btn] = (glyph, label)
+        tone = "on_accent" if name == "primary" else ("danger" if name == "danger" else "text")
+        bind_icon(btn, icon, tone, 16)
+        self._toolbar_buttons[btn] = (icon, label)
         return btn
 
     def _build_toolbar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("toolbar")
+        self.toolbar = bar
         row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 10, 16, 10)
+        row.setContentsMargins(12, 10, 16, 10)
         row.setSpacing(8)
-        self.chrome_dots = DotsWidget()
-        row.addWidget(self.chrome_dots)
-        row.addSpacing(6)
-        self.start_button = self._tool_button("▶", "Start", "primary", lambda: self._start_run(), "Ctrl+Enter")
-        self.pause_button = self._tool_button("⏸", "Pause", "warn", lambda: self._pause_run(), "Ctrl+P")
-        self.resume_button = self._tool_button("⏵", "Resume", "ok", lambda: self._resume_run(), "Ctrl+P")
-        self.stop_button = self._tool_button("⏹", "Stop", "danger", lambda: self._stop_run(), "Ctrl+.")
+        self.start_button = self._tool_button("play", "Start", "primary", lambda: self._start_run(), "Ctrl+Enter")
+        self.pause_button = self._tool_button("pause", "Pause", "soft", lambda: self._pause_run(), "Ctrl+P")
+        self.resume_button = self._tool_button("play-outline", "Resume", "soft", lambda: self._resume_run(), "Ctrl+P")
+        self.stop_button = self._tool_button("stop", "Stop", "danger", lambda: self._stop_run(), "Ctrl+.")
+        self.resume_button.setToolTip("Resume  (Ctrl+P). Also continues after a CAPTCHA has been solved.")
         for b in (self.start_button, self.pause_button, self.resume_button, self.stop_button):
             row.addWidget(b)
-        row.addSpacing(4)
-        row.addWidget(vline())
-        row.addSpacing(4)
-        self.open_folder_button = self._tool_button("📂", "Open output folder", "", lambda: self._open_output_folder(), "Ctrl+O")
-        self.settings_button = self._tool_button("⚙", "Settings", "", lambda: self._toggle_settings_panel(), "Ctrl+,")
+        self.open_folder_button = self._tool_button("folder", "Open output folder", "outline", lambda: self._open_output_folder(), "Ctrl+O")
+        self.settings_button = self._tool_button("sliders", "Settings", "outline", lambda: self._toggle_settings_panel(), "Ctrl+,")
         self.settings_button.setCheckable(True)
         self.settings_button.setVisible(False)
         row.addWidget(self.open_folder_button)
         row.addWidget(self.settings_button)
         row.addStretch(1)
-        self.toolbar_hint = ElidedLabel("Pause takes effect after the current browser action.  Resume also continues after a CAPTCHA.")
-        self.toolbar_hint.setObjectName("muted")
+        self.toolbar_hint = ElidedLabel("Pause takes effect after the current browser action.")
+        self.toolbar_hint.setObjectName("hint")
+        self.toolbar_hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self.toolbar_hint, 1)
         return bar
 
     # ---- settings panel
     def _section(self, layout: QVBoxLayout, text: str, first: bool = False) -> None:
         if not first:
-            layout.addSpacing(10)
+            layout.addSpacing(16)
+            layout.addWidget(hline())
+            layout.addSpacing(16)
         lbl = QLabel(text.upper())
         lbl.setObjectName("section")
         f = lbl.font()
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.0)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.2)
         lbl.setFont(f)
         layout.addWidget(lbl)
-        layout.addWidget(hline())
+        layout.addSpacing(4)
 
     def _form(self) -> QFormLayout:
         form = QFormLayout()
@@ -2333,7 +2241,8 @@ class MainWindow(QMainWindow):
     def _flabel(self, text: str) -> QLabel:
         lbl = QLabel(text)
         lbl.setObjectName("fieldLabel")
-        lbl.setWordWrap(True)
+        # No word wrap: Qt's form layout wraps labels at an odd width and clips the second line. Keep labels short.
+        lbl.setWordWrap(False)
         lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         return lbl
 
@@ -2349,31 +2258,46 @@ class MainWindow(QMainWindow):
         layout.addSpacing(6)
         layout.addWidget(sw)
         if description:
-            d = wrapped_label(description)
-            d.setContentsMargins(46, 0, 0, 0)
-            layout.addWidget(d)
+            layout.addWidget(wrapped_label(description))
         self.setting_widgets.append(sw)
         self.toggles.append(sw)
         return sw
 
     def _build_settings_panel(self) -> QWidget:
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        card.setMinimumWidth(280)
+        card.setMaximumWidth(620)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+
+        head = QWidget()
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(20, 18, 20, 14)
+        hl.setSpacing(12)
+        hl.addWidget(IconTile("sliders", 34, 18))
+        title = QLabel("Run settings")
+        title.setObjectName("panelTitle")
+        hl.addWidget(title, 1)
+        cl.addWidget(head)
+        divider = QWidget()
+        dl = QVBoxLayout(divider)
+        dl.setContentsMargins(20, 0, 20, 0)
+        dl.addWidget(hline())
+        cl.addWidget(divider)
+
         scroll = QScrollArea()
-        scroll.setObjectName("settingsScroll")
+        scroll.setObjectName("settingsArea")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setMinimumWidth(280)
-        scroll.setMaximumWidth(620)
+        scroll.viewport().setAutoFillBackground(False)
         inner = QWidget()
         inner.setObjectName("settingsInner")
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(16, 14, 16, 16)
+        lay.setContentsMargins(20, 18, 20, 20)
         lay.setSpacing(4)
-
-        title = QLabel("Settings")
-        title.setObjectName("panelTitle")
-        lay.addWidget(title)
-        lay.addSpacing(6)
 
         # Search
         self._section(lay, "Search", first=True)
@@ -2405,7 +2329,7 @@ class MainWindow(QMainWindow):
         self.brand_edit.setTabChangesFocus(True)
         self.brand_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setting_widgets.append(self.brand_edit)
-        kform.addRow(self._flabel("Brand / search terms (comma or line separated)"), self.brand_edit)
+        kform.addRow(self._flabel("Brand / search terms"), self.brand_edit)
         kb.addLayout(kform)
         chip_row = QHBoxLayout()
         chip_row.setContentsMargins(0, 0, 0, 0)
@@ -2417,7 +2341,7 @@ class MainWindow(QMainWindow):
         chip_row.addStretch(1)
         kb.addLayout(chip_row)
         self.brand_edit.textChanged.connect(self._update_kw_chip)
-        kb.addWidget(wrapped_label("Multiple keywords run sequentially, generating a separate output file for each."))
+        kb.addWidget(wrapped_label("Separate terms with commas or new lines. Each keyword runs in turn and gets its own output file."))
         lay.addWidget(self.keyword_box)
 
         # ASIN mode widgets
@@ -2433,7 +2357,7 @@ class MainWindow(QMainWindow):
         self.asin_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.asin_edit.setAccessibleName("ASINs or product links")
         self.setting_widgets.append(self.asin_edit)
-        aform.addRow(self._flabel("ASINs or product links (one per line)"), self.asin_edit)
+        aform.addRow(self._flabel("ASINs or product links, one per line"), self.asin_edit)
         ab.addLayout(aform)
         arow = QHBoxLayout()
         arow.setContentsMargins(0, 0, 0, 0)
@@ -2497,13 +2421,26 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.outdir_hint)
         self.outdir_edit.textChanged.connect(self._check_outdir)
 
-        # Filtering & browser
-        self._section(lay, "Filtering & browser")
+        # Browser
+        self._section(lay, "Browser")
+        self.headless_switch = self._switch(lay, "Run browser in background", "Headless mode. Leave it off if you may need to solve a CAPTCHA.")
+
+        # Filtering
+        self._section(lay, "Filtering")
         self.filter_switch = self._switch(lay, "Filter search cards to brand text", "Loose keyword match on each search card.")
         self.strict_switch = self._switch(lay, "Strict brand check on product page", "Rejects pages whose detected brand is not an exact match.")
-        self.headless_switch = self._switch(lay, "Run browser in background", "Headless mode. Leave off if you may need to solve a CAPTCHA.")
-        lay.addSpacing(6)
-        lay.addWidget(wrapped_label("To include other brands returned by Amazon, leave both brand-filter options off."))
+        lay.addSpacing(12)
+        info = QFrame()
+        info.setObjectName("infoBox")
+        il = QVBoxLayout(info)
+        il.setContentsMargins(14, 12, 14, 12)
+        il.setSpacing(4)
+        info_title = QLabel("Exact brand matching")
+        info_title.setObjectName("infoTitle")
+        il.addWidget(info_title)
+        il.addWidget(wrapped_label("Rejects pages where the detected brand is not an exact match. "
+                                   "Turn off both brand filters to include other brands from Amazon."))
+        lay.addWidget(info)
         self.filter_switch.setChecked(DEFAULT_FILTER_BY_BRAND)
         self.strict_switch.setChecked(DEFAULT_STRICT_BRAND_MATCH)
         self.headless_switch.setChecked(DEFAULT_HEADLESS)
@@ -2516,24 +2453,32 @@ class MainWindow(QMainWindow):
         self.backdrop_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.backdrop_combo.setAccessibleName("Backdrop image")
         form.addRow(self._flabel("Backdrop image"), self.backdrop_combo)
-        orow = QHBoxLayout()
-        orow.setSpacing(8)
+        opacity = QWidget()
+        ol = QVBoxLayout(opacity)
+        ol.setContentsMargins(0, 2, 0, 2)
+        ol.setSpacing(8)
+        otop = QHBoxLayout()
+        otop.setSpacing(8)
         self.backdrop_slider = QSlider(Qt.Horizontal)
         self.backdrop_slider.setRange(5, 60)
         self.backdrop_slider.setAccessibleName("Backdrop opacity")
         self.backdrop_value = QLabel("22%")
-        self.backdrop_value.setObjectName("muted")
-        self.backdrop_value.setMinimumWidth(34)
-        orow.addWidget(self.backdrop_slider, 1)
-        orow.addWidget(self.backdrop_value)
-        form.addRow(self._flabel("Backdrop opacity"), orow)
+        self.backdrop_value.setObjectName("sliderValue")
+        self.backdrop_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.backdrop_value.setMinimumWidth(38)
+        otop.addWidget(self._flabel("Backdrop opacity"), 1)
+        otop.addWidget(self.backdrop_value)
+        ol.addLayout(otop)
+        ol.addWidget(self.backdrop_slider)
+        form.addRow(opacity)
         self.backdrop_pos = QComboBox()
         self.backdrop_pos.addItems(["Bottom right", "Bottom left"])
         self.backdrop_pos.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.backdrop_pos.setAccessibleName("Backdrop position")
         form.addRow(self._flabel("Backdrop position"), self.backdrop_pos)
         lay.addLayout(form)
-        lay.addWidget(wrapped_label("Shown behind the log card when it is wide enough. Custom art stays on this PC."))
+        lay.addSpacing(4)
+        lay.addWidget(wrapped_label("Shown behind the activity log when that area is large enough. Custom art stays on this PC."))
         self._backdrop_loading = True
         self._load_backdrop_settings()
         self._backdrop_loading = False
@@ -2545,8 +2490,10 @@ class MainWindow(QMainWindow):
         # Preferences
         self._section(lay, "Preferences")
         self.remember_switch = self._switch(lay, "Remember these settings", "Restore the values above the next time the app opens.")
-        lay.addSpacing(10)
+        lay.addSpacing(12)
         reset = QPushButton("Reset to defaults")
+        reset.setObjectName("outline")
+        reset.setMinimumHeight(38)
         reset.clicked.connect(self._reset_defaults)
         self.setting_widgets.append(reset)
         lay.addWidget(reset)
@@ -2556,54 +2503,83 @@ class MainWindow(QMainWindow):
         self._apply_mode()
 
         scroll.setWidget(inner)
-        self.settings_scroll = scroll
-        return scroll
+        cl.addWidget(scroll, 1)
+        self.settings_area = scroll
+        self.settings_scroll = card  # the whole card is what the splitter / narrow mode show and hide
+        return card
 
     # ---- right side
-    def _metric_card(self, title: str, value: str, sub: str, accent: str = "yellow", count: bool = True) -> tuple[QFrame, QLabel, QLabel]:
-        card = MetricCard(accent)
+    def _metric_card(self, title: str, value: str, sub: str, icon: str, highlight: bool = False,
+                     count: bool = True) -> tuple[QFrame, QLabel, QLabel]:
+        card = MetricCard(highlight)
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        card.setFixedHeight(128)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setContentsMargins(20, 16, 18, 16)
         lay.setSpacing(0)
+        top = QHBoxLayout()
+        top.setSpacing(8)
         t = ElidedLabel(title.upper())
         t.setObjectName("metricTitle")
+        f = t.font()
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 0.9)
+        t.setFont(f)
+        top.addWidget(t, 1, Qt.AlignTop)
+        top.addWidget(IconTile(icon, 32, 17, "hl" if highlight else "soft"), 0, Qt.AlignTop)
+        lay.addLayout(top)
+        lay.addStretch(1)
         v = CountUpLabel(value) if count else ElidedLabel(value)
         v.setObjectName("metricValue")
         s = ElidedLabel(sub)
         s.setObjectName("metricSub")
-        for w in (t, v, s):
-            lay.addWidget(w)
+        lay.addWidget(v)
+        lay.addSpacing(2)
+        lay.addWidget(s)
         return card, v, s
 
     def _build_right_side(self) -> QWidget:
+        col = QWidget()
+        self.right_col = col
+        self.right_lay = QVBoxLayout(col)
+        self.right_lay.setContentsMargins(0, 0, 0, 0)
+        self.right_lay.setSpacing(16)
+        self.right_lay.addWidget(self._build_toolbar())
         self.vsplit = GripSplitter(Qt.Vertical)
         self.vsplit.setChildrenCollapsible(False)
-        self.vsplit.setHandleWidth(6)
-        self.vsplit.setMinimumWidth(420)
+        self.vsplit.setHandleWidth(16)
         self.vsplit.addWidget(self._build_top_pane())
         self.vsplit.addWidget(self._build_tabs_card())
         self.vsplit.setStretchFactor(0, 0)
         self.vsplit.setStretchFactor(1, 1)
-        return self.vsplit
+        # Very small windows scroll the right column instead of squeezing the cards on top of each other.
+        self.right_scroll = QScrollArea()
+        self.right_scroll.setObjectName("rightScroll")
+        self.right_scroll.setWidgetResizable(True)
+        self.right_scroll.setFrameShape(QFrame.NoFrame)
+        self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.right_scroll.setWidget(self.vsplit)
+        self.right_scroll.viewport().setAutoFillBackground(False)
+        self.right_lay.addWidget(self.right_scroll, 1)
+        col.setMinimumWidth(420)
+        return col
 
     def _build_top_pane(self) -> QWidget:
         pane = QWidget()
         self.top_pane = pane
         lay = QVBoxLayout(pane)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        lay.setSpacing(16)
 
         # metrics
         self.metrics_host = QWidget()
         self.metrics_grid = QGridLayout(self.metrics_host)
         self.metrics_grid.setContentsMargins(0, 0, 0, 0)
-        self.metrics_grid.setHorizontalSpacing(8)
-        self.metrics_grid.setVerticalSpacing(8)
-        c1, self.products_lbl, _ = self._metric_card("Products collected", "0", "Search cards kept")
-        c2, self.variations_lbl, _ = self._metric_card("Variation rows", "0", "Child ASIN rows captured")
-        c3, self.rejected_lbl, _ = self._metric_card("Strictly rejected", "0", "Failed exact brand check")
-        c4, self.elapsed_lbl, self.eta_lbl = self._metric_card("Elapsed", "00:00:00", "ETA —", "blue", count=False)
+        self.metrics_grid.setHorizontalSpacing(16)
+        self.metrics_grid.setVerticalSpacing(16)
+        c1, self.products_lbl, _ = self._metric_card("Products collected", "0", "Search cards kept", "cube", highlight=True)
+        c2, self.variations_lbl, _ = self._metric_card("Variation rows", "0", "Child ASIN rows captured", "layers")
+        c3, self.rejected_lbl, _ = self._metric_card("Strictly rejected", "0", "Failed exact brand check", "shield-check")
+        c4, self.elapsed_lbl, self.eta_lbl = self._metric_card("Elapsed", "00:00:00", "ETA —", "clock", count=False)
         self.metric_cards = [c1, c2, c3, c4]
         lay.addWidget(self.metrics_host)
 
@@ -2611,28 +2587,35 @@ class MainWindow(QMainWindow):
         card = QFrame()
         card.setObjectName("card")
         pl = QVBoxLayout(card)
-        pl.setContentsMargins(16, 14, 16, 14)
-        pl.setSpacing(8)
+        self.progress_layout = pl
+        pl.setContentsMargins(22, 18, 22, 20)
+        pl.setSpacing(14)
         head = QHBoxLayout()
-        head.setSpacing(12)
+        head.setSpacing(16)
         left = QVBoxLayout()
-        left.setSpacing(6)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        for name in STEPS:
-            chip = QLabel(f"○  {name}")
-            chip.setObjectName("chip")
-            chip.setProperty("state", "idle")
-            chip.setAlignment(Qt.AlignCenter)
-            chip.setMinimumHeight(26)
-            top.addWidget(chip)
+        left.setSpacing(10)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(10)
+        ptitle = QLabel("Capture progress")
+        ptitle.setObjectName("cardTitle")
+        self.stage_lbl = QLabel("Idle")
+        self.stage_lbl.setObjectName("statusChip")
+        self.stage_lbl.setProperty("state", "idle")
+        self.stage_lbl.setAccessibleName("Capture status")
+        title_row.addWidget(ptitle)
+        title_row.addWidget(self.stage_lbl, 0, Qt.AlignVCenter)
+        title_row.addStretch(1)
+        left.addLayout(title_row)
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        for name, icon in zip(STEPS, ("map-pin", "search", "file-text")):
+            chip = StepChip(name, icon)
+            chips.addWidget(chip)
             self.step_chips.append(chip)
-        top.addStretch(1)
-        left.addLayout(top)
-        self.stage_lbl = ElidedLabel("Idle")
-        self.stage_lbl.setObjectName("stage")
-        left.addWidget(self.stage_lbl)
+        chips.addStretch(1)
+        left.addLayout(chips)
         self.message_lbl = QLabel("Configure the settings, then select Start.")
+        self.message_lbl.setObjectName("muted")
         self.message_lbl.setWordWrap(True)
         self.message_lbl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.message_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
@@ -2640,19 +2623,16 @@ class MainWindow(QMainWindow):
         self.message_lbl.setMinimumHeight(lh * 2 + 2)
         self.message_lbl.setMaximumHeight(lh * 3 + 4)
         left.addWidget(self.message_lbl)
+        left.addStretch(1)
         head.addLayout(left, 1)
-        self.mascot = KitsuMascot(96, self.engine)
-        head.addWidget(self.mascot, 0, Qt.AlignVCenter)
-        self.percent_lbl = QLabel("0%")
-        self.percent_lbl.setObjectName("percent")
-        self.percent_lbl.setMinimumWidth(64)
-        self.percent_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        head.addWidget(self.percent_lbl, 0, Qt.AlignVCenter)
+        self.gauge = GaugeTile()
+        head.addWidget(self.gauge, 0, Qt.AlignTop)
         pl.addLayout(head)
-        self.progress_bar = SpeedLineProgress(self.engine)
+        self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 1000)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(False)
+        self.progress_bar.setAccessibleName("Capture progress")
         pl.addWidget(self.progress_bar)
         lay.addWidget(card)
         lay.addStretch(1)
@@ -2671,6 +2651,7 @@ class MainWindow(QMainWindow):
         font.setStyleHint(QFont.Monospace)
         font.setPointSize(10)
         box.setFont(font)
+        box.setFrameShape(QFrame.NoFrame)
         box.viewport().setAutoFillBackground(False)  # let the card backdrop show through
         return box
 
@@ -2679,16 +2660,20 @@ class MainWindow(QMainWindow):
         self.tabs_card = card
         card.setMinimumHeight(150)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(12, 4, 12, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(12)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setExpanding(False)
         self.tabs.tabBar().setDrawBase(False)
         self.log_edit = self._make_log()
         self.error_edit = self._make_log()
-        self.tabs.addTab(self.log_edit, "Activity log")
-        self.tabs.addTab(self.error_edit, "Errors && warnings")
+        self.log_pane = LogPane(self.log_edit, "terminal", "No activity yet",
+                                "Run events will appear here after you start a capture.")
+        self.error_pane = LogPane(self.error_edit, "shield-check", "No errors or warnings",
+                                  "Problems found during a run are listed here.")
+        self.tabs.addTab(self.log_pane, "Activity log")
+        self.tabs.addTab(self.error_pane, "Errors && warnings")
 
         self.summary_scroll = QScrollArea()
         self.summary_scroll.setObjectName("summaryScroll")
@@ -2698,12 +2683,13 @@ class MainWindow(QMainWindow):
         self.summary_inner = QWidget()
         self.summary_inner.setObjectName("summaryInner")
         self.summary_layout = QVBoxLayout(self.summary_inner)
-        self.summary_layout.setContentsMargins(0, 10, 4, 4)
+        self.summary_layout.setContentsMargins(0, 4, 4, 4)
         self.summary_layout.setSpacing(6)
         self.summary_scroll.setWidget(self.summary_inner)
         self.summary_scroll.viewport().setAutoFillBackground(False)
         self.tabs.addTab(self.summary_scroll, "Summary")
         lay.addWidget(self.tabs, 1)
+        card.art_bounds = self.tabs
 
         # filter row (Activity log tab): search + level chips
         frow = QHBoxLayout()
@@ -2715,12 +2701,15 @@ class MainWindow(QMainWindow):
         self.log_filter.setAccessibleName("Filter activity log")
         self.log_filter.setMinimumWidth(80)
         self.log_filter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._filter_icon = self.log_filter.addAction(QIcon(), QLineEdit.LeadingPosition)
+        bind_icon(self._filter_icon, "search", "muted", 16)
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(200)
         self._filter_timer.timeout.connect(self._apply_log_filter)
         self.log_filter.textChanged.connect(lambda _t: self._filter_timer.start())
         frow.addWidget(self.log_filter, 1)
+        frow.addSpacing(6)
         self.level_chips: dict[str, QPushButton] = {}
         group = QButtonGroup(self)
         group.setExclusive(True)
@@ -2740,9 +2729,9 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         footer = QHBoxLayout()
-        footer.setSpacing(6)
+        footer.setSpacing(8)
         self.counter_lbl = ElidedLabel("Warnings 0   ·   Errors 0")
-        self.counter_lbl.setObjectName("muted")
+        self.counter_lbl.setObjectName("hint")
         footer.addWidget(self.counter_lbl, 1)
         copy_btn = QPushButton("Copy")
         copy_btn.setToolTip("Copy the visible log to the clipboard")
@@ -2751,8 +2740,11 @@ class MainWindow(QMainWindow):
         save_btn.setToolTip("Save log  (Ctrl+S)")
         clear_btn = QPushButton("Clear logs")
         clear_btn.setToolTip("Clear logs  (Ctrl+L)")
-        for b, slot in ((copy_btn, self._copy_log), (save_btn, self._save_log), (clear_btn, self._clear_logs)):
-            b.setObjectName("small")
+        for b, slot, icon in ((copy_btn, self._copy_log, "copy"), (save_btn, self._save_log, "download"),
+                              (clear_btn, self._clear_logs, "trash")):
+            b.setObjectName("outline")
+            b.setCursor(Qt.PointingHandCursor)
+            bind_icon(b, icon, "text", 15)
             b.clicked.connect(slot)
             footer.addWidget(b)
         lay.addLayout(footer)
@@ -2760,34 +2752,42 @@ class MainWindow(QMainWindow):
         return card
 
     def _build_statusbar(self) -> None:
-        """34 px brand strip: status on the left; counters, emblem and wordmark on the right."""
+        """Page-coloured strip: status on the left; counters, logo glyph and wordmark on the right."""
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
-        sb.setFixedHeight(34)
-        self.status_text = ElidedLabel("Ready")
-        self.status_text.setContentsMargins(10, 0, 0, 0)
+        sb.setFixedHeight(36)
+
+        def spacer(w: int) -> QWidget:
+            sp = QWidget()
+            sp.setFixedWidth(w)
+            return sp
+
+        self.status_text = ElidedLabel("●  Ready")
+        self.status_text.setObjectName("statusText")
+        self.status_text.setProperty("state", "idle")
         self.status_counter = QLabel("Warnings 0   ·   Errors 0")
-        self.status_counter.setContentsMargins(0, 0, 14, 0)
-        self.emblem = EmblemLabel(22)
-        self.engine.add_sprite(self.emblem)
+        self.emblem = QLabel()
+        self.emblem.setFixedSize(18, 18)
+        bind_icon(self.emblem, "scan", "accent", 16)
         self.wordmark = QLabel("BRAND CAPTURE")
         self.wordmark.setObjectName("wordmark")
         f = self.wordmark.font()
         f.setBold(True)
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 2.0)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.8)
         self.wordmark.setFont(f)
-        self.wordmark.setContentsMargins(8, 0, 12, 0)
-        sb.addWidget(QWidget(), 0)
+        sb.addWidget(spacer(22))
         sb.addWidget(self.status_text, 1)
         sb.addPermanentWidget(self.status_counter)
+        sb.addPermanentWidget(spacer(2))
         sb.addPermanentWidget(self.emblem)
         sb.addPermanentWidget(self.wordmark)
+        sb.addPermanentWidget(spacer(22))
 
     # ------------------------------------------------------------ responsive
     def resizeEvent(self, event: Any) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._apply_tier()
-        if self.isVisible():  # freeze petals / speed lines / sprites until the resize settles
+        if self.isVisible():  # freeze animated sprites until the resize settles
             self.engine.suspend("resizing", True)
             self._resize_timer.start()
         if self._fade_overlay is not None:
@@ -2795,7 +2795,6 @@ class MainWindow(QMainWindow):
 
     def _on_resize_settled(self) -> None:
         self.engine.suspend("resizing", False)
-        self._refresh_empty_state(force=False)  # swap illustration size only after the resize ends
 
     def _sync_visibility_motion(self) -> None:
         self.engine.suspend("hidden", self.isMinimized() or not self.isVisible())
@@ -2822,31 +2821,48 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self._reset_layout)
 
     def _apply_tier(self) -> None:
-        w = self.width()
-        tier = (w >= 1200, w < 900, w < 1000)
+        w, h = self.width(), self.height()
+        tier = (w >= 1340, w < 900, w < 1000, h < 800, w >= 1180, h < 800 or w < 1180)
         if tier == self._tier:
             return
         old = self._tier
         self._tier = tier
-        wide, narrow, compact = tier
+        wide, narrow, compact, short = tier[:4]
         self.toolbar_hint.setVisible(wide)
-        self.subtitle.setVisible(not compact)
-        side = 64 if narrow else 96
-        if self.mascot.width() != side:
-            self.mascot.setFixedSize(side, side)
+        self.version_label.setVisible(not compact)
+        if old is None or old[1] != narrow:
+            self._theme_compact = narrow  # icon-only theme dropdown on very narrow windows
+            self._update_theme_controls()
+        dense = tier[5]  # short or mid/narrow-width windows: smaller cards so the log keeps its room
+        self.page_head.setVisible(not dense)
+        self.body_lay.setContentsMargins(28, 0 if self.page_head.isVisible() else 16, 28, 12 if dense else 20)
+        if old is None or old[5] != dense:
+            for card in self.metric_cards:
+                card.setFixedHeight(104 if dense else 128)
+                card.layout().setContentsMargins(20, 12 if dense else 16, 18, 12 if dense else 16)
+                set_prop_deep(card, "compact", dense)
+            self.gauge.setScale(0.8 if dense else 1.0)
+            self.progress_layout.setContentsMargins(22, 14 if dense else 18, 22, 16 if dense else 20)
+            self.progress_layout.setSpacing(10 if dense else 14)
+            QTimer.singleShot(30, self._fit_top_pane)
         if old is None or old[2] != compact:
-            for btn, (glyph, label) in self._toolbar_buttons.items():
-                btn.setText(glyph if compact else f"{glyph}  {label}")
-                btn.setMinimumWidth(40 if compact else 0)
+            for btn, (icon, label) in self._toolbar_buttons.items():
+                btn.setText("" if compact else label)
+                btn.setMinimumWidth(42 if compact else 0)
+            refresh_icons()
         if old is None or old[1] != narrow:
             self.settings_button.setVisible(narrow)
-            if narrow:
+            if narrow:  # the toolbar card moves above the content so the Settings button stays reachable
+                self.narrow_toolbar_lay.addWidget(self.toolbar)
+                self.narrow_toolbar_host.setVisible(True)
                 self._panel_open_narrow = False
                 self.settings_button.setChecked(False)
                 self._show_narrow_panel(False)
             else:
+                self.right_lay.insertWidget(0, self.toolbar)
+                self.narrow_toolbar_host.setVisible(False)
                 self.settings_scroll.setMaximumWidth(620)
-                self.vsplit.setVisible(True)
+                self.right_col.setVisible(True)
                 self.settings_scroll.setVisible(True)
                 self._restore_left_width()
         self._apply_metric_cols()
@@ -2854,8 +2870,7 @@ class MainWindow(QMainWindow):
     def _apply_metric_cols(self) -> None:
         if self._tier is None:
             return
-        wide, narrow, _ = self._tier
-        cols = 4 if (wide or narrow) else 2
+        cols = 4 if (self._tier[4] or self._tier[1]) else 2  # 2 x 2 only for mid-width windows
         if cols == self._cols:
             return
         self._cols = cols
@@ -2885,7 +2900,7 @@ class MainWindow(QMainWindow):
         """Narrow mode: the settings panel replaces the right-hand content while open."""
         self.settings_scroll.setMaximumWidth(16777215 if open_ else 620)
         self.settings_scroll.setVisible(open_)
-        self.vsplit.setVisible(not open_)
+        self.right_col.setVisible(not open_)
 
     def _toggle_settings_panel(self) -> None:
         open_ = self.settings_button.isChecked()
@@ -2911,7 +2926,6 @@ class MainWindow(QMainWindow):
         total_h = self.vsplit.height()
         top = min(self.top_pane.sizeHint().height(), max(1, total_h - 160))
         self.vsplit.setSizes([top, max(1, total_h - top)])
-        QTimer.singleShot(0, lambda: self._refresh_empty_state(force=False))
 
     def _restore_layout(self) -> None:
         s = self.qsettings
@@ -2965,23 +2979,31 @@ class MainWindow(QMainWindow):
     def _set_status(self, text: str, kind: str = "idle") -> None:
         self.status_badge.setText(text)
         set_prop(self.status_badge, "state", kind)
-        self.status_text.setText(text)
-        if hasattr(self, "mascot"):
+        self.status_text.setText(f"●  {text}")
+        set_prop(self.status_text, "state", kind)
+        if hasattr(self, "progress_bar"):
             self._refresh_run_visuals()
 
     def _refresh_run_visuals(self) -> None:
-        """Mascot state, speed lines, window title and taskbar progress follow the run state."""
-        if self.working:
-            state = "alert" if (self.paused or self.captcha_waiting) else "working"
-        else:
-            state = self._final_mascot
-        self.mascot.setState(state)
-        self._sync_speed_lines()
+        """Window title and taskbar progress follow the run state."""
         self._update_title()
 
-    def _sync_speed_lines(self) -> None:
-        self.progress_bar.setStreaking(
-            self.working and not self.paused and not self.captcha_waiting and not self.stopping and not REDUCE_MOTION)
+    def _set_stage(self, text: str) -> None:
+        """The progress card shows a compact status chip; the detailed stage is in its tooltip and the message line."""
+        low = text.strip().lower()
+        known = {"idle": "idle", "complete": "ok", "stopped": "warn", "stopping": "warn",
+                 "no products": "warn", "error": "error", "starting": "running"}
+        if low in known:
+            label, state = text, known[low]
+        else:
+            label, state = "In progress", "running"
+        self.stage_lbl.setText(label)
+        self.stage_lbl.setToolTip(text)
+        set_prop(self.stage_lbl, "state", state)
+
+    def _show_percent(self, pct: float, animate: bool = True) -> None:
+        self.progress_bar.setValue(int(max(0.0, min(100.0, pct)) * 10))
+        self.gauge.setPercent(pct, animate)
 
     def _update_title(self) -> None:
         if self.working and (self.paused or self.captcha_waiting):
@@ -3038,14 +3060,11 @@ class MainWindow(QMainWindow):
     def _update_steps(self, active: int, all_done: bool = False) -> None:
         for index, chip in enumerate(self.step_chips):
             if all_done or index < active:
-                chip.setText(f"✓  {STEPS[index]}")
-                set_prop(chip, "state", "done")
+                chip.setState("done")
             elif index == active:
-                chip.setText(f"●  {STEPS[index]}")
-                set_prop(chip, "state", "active")
+                chip.setState("active")
             else:
-                chip.setText(f"○  {STEPS[index]}")
-                set_prop(chip, "state", "idle")
+                chip.setState("idle")
 
     # --------------------------------------------------------------- settings
     def _browse_folder(self) -> None:
@@ -3345,15 +3364,13 @@ class MainWindow(QMainWindow):
             self._update_counter()
             self._clear_box("err")
 
-            self._final_mascot = "idle"
             self.products_lbl.setValue(0, animate=False)
             self.variations_lbl.setValue(0, animate=False)
             self.rejected_lbl.setValue(0, animate=False)
             self.elapsed_lbl.setText("00:00:00")
             self.eta_lbl.setText("ETA calculating…")
-            self.progress_bar.setValue(0)
-            self.percent_lbl.setText("0%")
-            self.stage_lbl.setText("Starting")
+            self._show_percent(0, animate=False)
+            self._set_stage("Starting")
             self.message_lbl.setText("Starting browser…")
             self._update_steps(-1)
             self._summary_placeholder("Run in progress — the summary will appear here when it finishes.")
@@ -3477,7 +3494,7 @@ class MainWindow(QMainWindow):
         self.pause_event.clear()
         self._force_timer.start()
         self._set_status("Stopping…", "warn")
-        self.stage_lbl.setText("Stopping")
+        self._set_stage("Stopping")
         self.message_lbl.setText("Stop requested; waiting for the current browser action to finish…")
         self._write_log("Stop requested.", "warning")
         self._sync_buttons()
@@ -3520,10 +3537,9 @@ class MainWindow(QMainWindow):
 
     def _on_progress(self, stage: str, pct: float, message: str, products: int, variations: int, rejected: int) -> None:
         self.last_percent = pct
-        self.stage_lbl.setText(stage)
+        self._set_stage(stage)
         self.message_lbl.setText(message)
-        self.progress_bar.setValue(int(max(0.0, min(100.0, pct)) * 10))
-        self.percent_lbl.setText(f"{int(pct)}%")
+        self._show_percent(pct)
         self.products_lbl.setValue(products)
         self.variations_lbl.setValue(variations)
         self.rejected_lbl.setValue(rejected)
@@ -3717,7 +3733,6 @@ class MainWindow(QMainWindow):
 
         elapsed = self._elapsed()
         status = summary.get("status", "error")
-        self._final_mascot = {"complete": "success", "cancelled": "idle", "no_products": "error"}.get(status, "error")
         try:  # presentation only: a bad summary must not skip the visuals refresh / run log / close-after-run below
             self.elapsed_lbl.setText(self._clock(elapsed))
             self.products_lbl.setValue(int(summary.get("products", 0) or 0))
@@ -3726,23 +3741,22 @@ class MainWindow(QMainWindow):
 
             if status == "complete":
                 self._set_status("Completed", "ok")
-                self.stage_lbl.setText("Complete")
+                self._set_stage("Complete")
                 self.message_lbl.setText("Completed successfully.")
-                self.progress_bar.setValue(1000)
-                self.percent_lbl.setText("100%")
+                self._show_percent(100)
                 self.eta_lbl.setText("Finished")
                 self._update_steps(len(STEPS), all_done=True)
                 self._write_log("Run completed successfully.", "success")
                 self.status_badge.pulse_once()
             elif status == "cancelled":
                 self._set_status("Stopped", "warn")
-                self.stage_lbl.setText("Stopped")
+                self._set_stage("Stopped")
                 self.message_lbl.setText("Run stopped. Any available partial results have been saved.")
                 self.eta_lbl.setText("Stopped")
                 self._write_log("Run stopped; partial output may be available in the output folder.", "warning")
             elif status == "no_products":
                 self._set_status("No products", "warn")
-                self.stage_lbl.setText("No products")
+                self._set_stage("No products")
                 self.message_lbl.setText(
                     "No product pages could be captured. Check the ASINs and the Errors & warnings tab."
                     if self._summary_is_asin(summary)
@@ -3751,7 +3765,7 @@ class MainWindow(QMainWindow):
                 self._write_log("No products found.", "warning")
             else:
                 self._set_status("Error", "error")
-                self.stage_lbl.setText("Error")
+                self._set_stage("Error")
                 self.message_lbl.setText("Run ended with an error. Review the Errors & warnings tab.")
                 self.eta_lbl.setText("Stopped")
 
@@ -3816,34 +3830,17 @@ class MainWindow(QMainWindow):
     def _summary_placeholder(self, text: str | None = None) -> None:
         self._clear_summary()
         if text is None:
-            self._empty_mode_cur = self._empty_mode()
-            self.summary_layout.addWidget(EmptyState(
-                self.engine, PAL["name"] == "Dark", "Ready when you are — add keywords and press Start",
-                mode=self._empty_mode_cur))
-            self._empty_state_shown = True
+            self.summary_layout.addWidget(EmptyNotice(
+                "file-text", "No summary yet", "Ready when you are. Add keywords and press Start."), 1)
         else:
-            self._empty_state_shown = False
             lbl = wrapped_label(text, "muted")
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setContentsMargins(0, 40, 0, 40)
             self.summary_layout.addWidget(lbl)
-        self.summary_layout.addStretch(1)
-
-    def _empty_mode(self) -> str:
-        h = self.tabs_card.height() - 130  # card minus tab bar, filter row and footer
-        return "full" if h >= 270 else "compact" if h >= 190 else "mini" if h >= 100 else "text"
-
-    def _refresh_empty_state(self, force: bool = True) -> None:
-        """Reload the theme-specific empty-state art after a theme change."""
-        if getattr(self, "_empty_state_shown", False) and hasattr(self, "summary_layout"):
-            mode = self._empty_mode()
-            if force or mode != getattr(self, "_empty_mode_cur", None):
-                self._empty_mode_cur = mode
-                self._summary_placeholder()
+            self.summary_layout.addStretch(1)
 
     def _show_summary(self, summary: dict[str, Any], elapsed: float) -> None:
         self._clear_summary()
-        self._empty_state_shown = False
         lay = self.summary_layout
         status = summary.get("status", "error")
         styles = {
@@ -4444,6 +4441,8 @@ def main() -> None:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
+    wheel_guard = WheelGuard(app)
+    app.installEventFilter(wheel_guard)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(PUBLISHER)
     font = QFont()

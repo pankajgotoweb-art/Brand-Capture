@@ -1,6 +1,6 @@
 # Releasing Brand Capture
 
-Releases are built by GitHub Actions in this private repo and published to the
+Releases are built by GitHub Actions in this repo and published to the
 public repo `pankajgotoweb-art/Brand-Capture-Updates` (releases only). Installed
 apps read that public repo to find updates.
 
