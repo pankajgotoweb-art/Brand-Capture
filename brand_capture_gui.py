@@ -28,7 +28,7 @@ from PySide6.QtGui import (
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+    QAbstractButton, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter,
     QSplitterHandle, QSystemTrayIcon, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
@@ -1608,6 +1608,26 @@ class BackdropCard(QFrame):
                 sz = self._cache.deviceIndependentSize()
                 r = self._place(int(sz.width()), int(sz.height()))
                 p.drawPixmap(r.topLeft(), self._cache)
+
+
+class WheelGuard(QObject):
+    """App-wide filter: the mouse wheel never changes a combo box, slider or spin box unless the user clicked it first.
+
+    Without this, scrolling the settings panel with the pointer over a dropdown or slider silently changes its value.
+    The wheel event is handed to the nearest scroll area instead, so the panel keeps scrolling.
+    """
+
+    GUARDED = (QComboBox, QAbstractSlider, QAbstractSpinBox)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Wheel or not isinstance(obj, self.GUARDED) or obj.hasFocus():
+            return False
+        parent = obj.parentWidget()
+        while parent is not None and not isinstance(parent, QAbstractScrollArea):
+            parent = parent.parentWidget()
+        if parent is not None:
+            QApplication.sendEvent(parent.verticalScrollBar(), event)
+        return True
 
 
 class NoWheelSpinBox(QSpinBox):
@@ -4444,6 +4464,8 @@ def main() -> None:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
+    wheel_guard = WheelGuard(app)
+    app.installEventFilter(wheel_guard)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(PUBLISHER)
     font = QFont()
