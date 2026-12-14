@@ -29,7 +29,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedLayout,
+    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedLayout,
     QSplitterHandle, QSystemTrayIcon, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -1492,14 +1492,28 @@ class WheelGuard(QObject):
 
     GUARDED = (QComboBox, QAbstractSlider, QAbstractSpinBox)
 
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._forwarding = False
+
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
-        if event.type() != QEvent.Wheel or not isinstance(obj, self.GUARDED) or obj.hasFocus():
+        if (
+            self._forwarding  # our own forwarded event: let it through untouched
+            or event.type() != QEvent.Wheel
+            or isinstance(obj, QScrollBar)  # scrollbars must always scroll (and are where we forward to)
+            or not isinstance(obj, self.GUARDED)
+            or obj.hasFocus()
+        ):
             return False
         parent = obj.parentWidget()
         while parent is not None and not isinstance(parent, QAbstractScrollArea):
             parent = parent.parentWidget()
         if parent is not None:
-            QApplication.sendEvent(parent.verticalScrollBar(), event)
+            self._forwarding = True
+            try:
+                QApplication.sendEvent(parent.verticalScrollBar(), event)
+            finally:
+                self._forwarding = False
         return True
 
 
