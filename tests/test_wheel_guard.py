@@ -104,6 +104,25 @@ class WheelGuardTest(unittest.TestCase):
                 self.assertEqual(before, self._value(target), f"wheel changed unfocused {type(target).__name__}")
         self.assertLessEqual(self.max_depth, 3, "WheelGuard re-entered itself (stack-overflow crash in 1.1.0)")
 
+    def test_wheel_never_edits_inputs_even_with_focus(self) -> None:
+        # 1.1.1 let the wheel through once an input had focus, and Qt focuses combos and spin boxes on a real
+        # wheel event before filters run, so hovering and scrolling still changed values.
+        w = self.window
+        targets = [
+            t for t in w.findChildren(QComboBox) + w.findChildren(QAbstractSlider) + w.findChildren(QAbstractSpinBox)
+            if not isinstance(t, QScrollBar)
+        ]
+        for target in targets:
+            self.assertNotEqual(
+                target.focusPolicy(), Qt.WheelFocus, f"{type(target).__name__} {target.objectName()} takes wheel focus",
+            )
+            target.setFocus(Qt.MouseFocusReason)
+            self.app.processEvents()
+            before = self._value(target)
+            self.wheel(target)
+            self.wheel(target, 120)
+            self.assertEqual(before, self._value(target), f"wheel changed focused {type(target).__name__}")
+
     def test_wheel_over_dropdown_scrolls_the_settings_panel(self) -> None:
         combo = self.window.backdrop_combo
         area = combo.parentWidget()
