@@ -1484,10 +1484,12 @@ class BackdropCard(QFrame):
 
 
 class WheelGuard(QObject):
-    """App-wide filter: the mouse wheel never changes a combo box, slider or spin box unless the user clicked it first.
+    """App-wide filter: the mouse wheel never changes a combo box, slider or spin box.
 
     Without this, scrolling the settings panel with the pointer over a dropdown or slider silently changes its value.
-    The wheel event is handed to the nearest scroll area instead, so the panel keeps scrolling.
+    The wheel event is handed to the nearest scroll area instead, so the panel keeps scrolling. Values change only
+    by clicking, dragging, typing or the arrow keys. Focus does not matter: Qt gives these widgets focus on a
+    real wheel event (Qt.WheelFocus) before any filter runs, so a focus check would let every hover-scroll through.
     """
 
     GUARDED = (QComboBox, QAbstractSlider, QAbstractSpinBox)
@@ -1497,12 +1499,16 @@ class WheelGuard(QObject):
         self._forwarding = False
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        etype = event.type()
+        if etype == QEvent.Polish and isinstance(obj, self.GUARDED) and not isinstance(obj, QScrollBar):
+            if obj.focusPolicy() == Qt.WheelFocus:  # don't let a hover-scroll steal keyboard focus either
+                obj.setFocusPolicy(Qt.StrongFocus)
+            return False
         if (
             self._forwarding  # our own forwarded event: let it through untouched
-            or event.type() != QEvent.Wheel
+            or etype != QEvent.Wheel
             or isinstance(obj, QScrollBar)  # scrollbars must always scroll (and are where we forward to)
             or not isinstance(obj, self.GUARDED)
-            or obj.hasFocus()
         ):
             return False
         parent = obj.parentWidget()
