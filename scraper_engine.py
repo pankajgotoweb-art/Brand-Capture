@@ -238,6 +238,7 @@ ZIP_ATTEMPTS = 3
 STEP_WATCHDOG_SECONDS = 180.0
 STOP_ABORT_GRACE_SECONDS = 20.0  # after Stop, how long a browser call may take to give up
 SESSION_CLOSE_TIMEOUT = 30.0  # closing the browser can hang too; force it after this
+TRIPPED_CLOSE_TIMEOUT = 3.0  # after a watchdog trip the browser is already dead
 WATCHDOG_POLL_SECONDS = 0.25
 RESTART_DELAY_SECONDS = (3.0, 6.0)
 _BROWSER_PROCESS_NAMES = ("chrome", "chromedriver", "uc_driver")
@@ -566,7 +567,7 @@ class AmazonScraper:
             except Exception:
                 pass
 
-    def _close_session(self, context: Any) -> None:
+    def _close_session(self, context: Any, timeout: float) -> None:
         """Run the browser's own shutdown, but never let it hang the run."""
         done = threading.Event()
 
@@ -579,8 +580,9 @@ class AmazonScraper:
                 done.set()
 
         threading.Thread(target=close, name="browser-close", daemon=True).start()
-        if not done.wait(self.session_close_timeout):
-            self.log("The browser did not close in time; force-closing it.", "warning")
+        if not done.wait(timeout):
+            if timeout >= self.session_close_timeout:
+                self.log("The browser did not close in time; force-closing it.", "warning")
             self._kill_browser_processes()
 
     def _progress_marker(self) -> tuple:
@@ -3100,6 +3102,9 @@ class AmazonScraper:
             self._finished = True
 
     def _run_session(self, pages: int) -> None:
+        # Each session is a new incognito browser with no cookies, so the delivery location
+        # must be set again; otherwise a restarted run captures Amazon's default pincode.
+        self.zip_verified = False
         watchdog = _BrowserWatchdog(self)
         self._watchdog = watchdog
         watchdog.start()
@@ -3123,7 +3128,10 @@ class AmazonScraper:
             watchdog.stop()
             self._watchdog = None
             if entered:
-                self._close_session(context)
+                # After a watchdog trip the browser is already killed; its shutdown only waits
+                # on a dead connection, so don't hold the restart (or Stop) for the full timeout.
+                timeout = TRIPPED_CLOSE_TIMEOUT if watchdog.reason else self.session_close_timeout
+                self._close_session(context, timeout)
             self.sb = None
 
         if watchdog.reason:

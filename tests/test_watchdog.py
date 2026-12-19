@@ -232,6 +232,54 @@ class TestRestartAndResume(WatchdogTestCase):
         self.assertEqual(result["value"]["status"], "complete")
         self.assertEqual(len(scraper.asin_rows), len(many))
 
+    def test_restarted_browser_sets_delivery_location_again(self):
+        # Found in a real run: the new incognito browser starts without the pincode, and the
+        # restarted session skipped "Setting delivery location", so rows came back with 110084.
+        hung = []
+        zip_calls = []
+
+        def step(scraper, item, n):
+            if n == 2 and not hung:
+                hung.append(n)
+                _hang_in_event_loop(scraper)
+
+        scraper = self.make_scraper(step)
+        scraper.zip = "110005"
+
+        def fake_set_zip(_scraper=scraper):
+            zip_calls.append(len(self.sessions))
+            _scraper.zip_verified = True
+
+        scraper.set_zip = fake_set_zip
+        result = self.call_with_deadline(lambda: scraper.run(pages=1))
+
+        self.assertEqual(result["value"]["status"], "complete")
+        self.assertEqual(zip_calls, [1, 2], "each new browser session must set the pincode")
+
+    def test_hung_browser_shutdown_does_not_add_long_wait_after_trip(self):
+        release = threading.Event()
+
+        @contextlib.contextmanager
+        def sb_with_stuck_shutdown(**_kwargs):
+            browser = _FakeBrowser()
+            self.sessions.append(browser)
+            yield browser
+            release.wait(60)  # quitting a dead browser can hang too
+
+        def step(scraper, item, n):
+            if n == 1:
+                _hang_in_event_loop(scraper)
+
+        scraper = self.make_scraper(step)
+        scraper.session_close_timeout = 30.0
+        self.addCleanup(release.set)
+        with mock.patch.object(scraper_engine, "SB", sb_with_stuck_shutdown):
+            result = self.call_with_deadline(lambda: scraper._run_session(pages=1))
+
+        self.assertIsInstance(result.get("error"), scraper_engine.BrowserCrashed)
+        self.assertLess(result["elapsed"], scraper.step_timeout + 6,
+                        "once the watchdog has killed the browser, don't wait the full close timeout")
+
     def test_repeated_hangs_without_progress_still_give_up(self):
         scraper = self.make_scraper(lambda s, item, n: _hang_in_event_loop(s), step_timeout=0.4)
         result = self.call_with_deadline(lambda: scraper.run(pages=1), deadline=30)
