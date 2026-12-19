@@ -34,6 +34,7 @@ ASIN list mode:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import csv
@@ -229,6 +230,19 @@ CONSECUTIVE_FAILURE_COOLDOWN = 3
 CHECKPOINT_EVERY = 25
 ZIP_ATTEMPTS = 3
 
+# Watchdog. SeleniumBase's UC mode drives Chrome over CDP, and most of its CDP calls wait for
+# Chrome's reply with no time limit; one lost reply used to freeze a run (and Stop) for good.
+# The engine logs or reports progress at every step, so this long without either means it is
+# stuck inside a browser call: the watchdog then force-closes the browser and the run resumes
+# at the same product in a fresh one. Pauses, CAPTCHA waits and planned breaks do not count.
+STEP_WATCHDOG_SECONDS = 180.0
+STOP_ABORT_GRACE_SECONDS = 20.0  # after Stop, how long a browser call may take to give up
+SESSION_CLOSE_TIMEOUT = 30.0  # closing the browser can hang too; force it after this
+TRIPPED_CLOSE_TIMEOUT = 3.0  # after a watchdog trip the browser is already dead
+WATCHDOG_POLL_SECONDS = 0.25
+RESTART_DELAY_SECONDS = (3.0, 6.0)
+_BROWSER_PROCESS_NAMES = ("chrome", "chromedriver", "uc_driver")
+
 GRID_CARD = "div[data-component-type='s-search-result']"
 SEARCH_BOX = "#twotabsearchtextbox"
 PDP_READY = "#productTitle, #title, #dp-container"
@@ -324,6 +338,75 @@ class BrowserCrashed(RuntimeError):
     """Raised when the browser session is gone and must be restarted."""
 
 
+class _BrowserWatchdog:
+    """Force-closes a browser session whose engine thread has stopped making progress.
+
+    The engine thread calls :meth:`beat` (via ``AmazonScraper.log``/``progress``/``_sleep``).
+    If no beat arrives for ``scraper.step_timeout`` seconds, or Stop was requested and the
+    engine has not returned within ``scraper.stop_grace`` seconds, :attr:`reason` is set and the
+    browser is torn down until the session ends, which turns the hang into a ``BrowserCrashed``.
+    """
+
+    def __init__(self, scraper: "AmazonScraper") -> None:
+        self._scraper = scraper
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._last_beat = time.monotonic()
+        self._thread: threading.Thread | None = None
+        self.reason = ""
+
+    @property
+    def active(self) -> bool:
+        return not self._stopped.is_set()
+
+    def beat(self) -> None:
+        self._last_beat = time.monotonic()
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="browser-watchdog", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
+
+    def _trip_reason(self, now: float, cancelled_at: float | None) -> str:
+        scraper = self._scraper
+        if cancelled_at is not None and now - cancelled_at >= scraper.stop_grace:
+            return "Stop was requested but the browser did not respond"
+        idle = now - self._last_beat
+        if idle >= scraper.step_timeout:
+            return f"the browser stopped responding (no progress for {idle:.0f}s)"
+        return ""
+
+    def _run(self) -> None:
+        scraper = self._scraper
+        cancelled_at: float | None = None
+        while not self._stopped.wait(WATCHDOG_POLL_SECONDS):
+            now = time.monotonic()
+            if cancelled_at is None and scraper.is_cancelled():
+                cancelled_at = now
+            reason = self._trip_reason(now, cancelled_at)
+            if not reason:
+                continue
+            with self._lock:
+                if self._stopped.is_set():
+                    return
+                self.reason = reason
+            try:
+                scraper.log(f"Watchdog: {reason}. Closing the browser so the run can recover…", "warning")
+            except Exception:
+                pass
+            # Keep tearing down until the engine thread leaves the session: a cancelled
+            # CDP wait can be followed by another untimed browser call.
+            while True:
+                scraper._abort_browser(self)
+                if self._stopped.wait(5.0):
+                    return
+
+
 class AmazonScraper:
     """Scrape product cards, variations, pricing and delivery, reporting status to the UI."""
 
@@ -399,6 +482,11 @@ class AmazonScraper:
         self.on_paused = on_paused or (lambda: None)
 
         self.sb = None
+        self._watchdog: _BrowserWatchdog | None = None
+        self.step_timeout = STEP_WATCHDOG_SECONDS
+        self.stop_grace = STOP_ABORT_GRACE_SECONDS
+        self.session_close_timeout = SESSION_CLOSE_TIMEOUT
+        self.restart_delay = RESTART_DELAY_SECONDS
         self.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.matched: dict[str, str] = {}
         self.rejected: list[dict[str, Any]] = []
@@ -426,7 +514,87 @@ class AmazonScraper:
 
     # -------------------------------- HELPERS --------------------------------
     def log(self, message: str, level: str = "info") -> None:
+        self._beat()
         self.on_log(message, level)
+
+    # ------------------------------ WATCHDOG ---------------------------------
+    def _beat(self) -> None:
+        """Tell the watchdog the engine is still making progress."""
+        watchdog = self._watchdog
+        if watchdog is not None:
+            watchdog.beat()
+
+    def _watchdog_reason(self) -> str:
+        watchdog = self._watchdog
+        return watchdog.reason if watchdog is not None else ""
+
+    def _abort_browser(self, watchdog: _BrowserWatchdog) -> None:
+        """Free an engine thread stuck in a browser call (runs on the watchdog thread)."""
+        loop = None
+        try:
+            loop = getattr(getattr(self.sb, "cdp", None), "loop", None)
+        except Exception:
+            loop = None
+        if isinstance(loop, asyncio.AbstractEventLoop) and not loop.is_closed():
+            def cancel_pending() -> None:
+                # Queued callbacks can run later; never cancel work of a session that has moved on.
+                if not watchdog.active:
+                    return
+                for task in asyncio.all_tasks(loop):
+                    task.cancel()
+
+            try:
+                loop.call_soon_threadsafe(cancel_pending)
+            except Exception:
+                pass
+        self._kill_browser_processes()
+
+    def _kill_browser_processes(self) -> None:
+        """Kill the Chrome / chromedriver processes this app started (its own child processes)."""
+        try:
+            import psutil
+        except ImportError:
+            return
+        try:
+            children = psutil.Process().children(recursive=True)
+        except Exception:
+            return
+        for child in children:
+            try:
+                name = (child.name() or "").lower()
+                if any(marker in name for marker in _BROWSER_PROCESS_NAMES):
+                    child.kill()
+            except Exception:
+                pass
+
+    def _close_session(self, context: Any, timeout: float) -> None:
+        """Run the browser's own shutdown, but never let it hang the run."""
+        done = threading.Event()
+
+        def close() -> None:
+            try:
+                context.__exit__(None, None, None)
+            except BaseException:
+                pass
+            finally:
+                done.set()
+
+        threading.Thread(target=close, name="browser-close", daemon=True).start()
+        if not done.wait(timeout):
+            if timeout >= self.session_close_timeout:
+                self.log("The browser did not close in time; force-closing it.", "warning")
+            self._kill_browser_processes()
+
+    def _progress_marker(self) -> tuple:
+        """Changes when something was actually captured; used to tell a browser that keeps
+        dying from occasional hangs. Products skipped as Failed do not count as progress."""
+        return (
+            self._current_brand_idx,
+            self._grid_next_page,
+            len(self.products),
+            len(self.variation_rows),
+            sum(1 for row in self.asin_rows if row.get("Status") == "OK"),
+        )
 
     def progress(
         self,
@@ -437,6 +605,7 @@ class AmazonScraper:
         variations: int | None = None,
         rejected: int | None = None,
     ) -> None:
+        self._beat()
         percent = max(0.0, min(100.0, percent))
         self._last_pct = percent
         self.on_progress(
@@ -461,11 +630,13 @@ class AmazonScraper:
         if self.pause_event.is_set() and not self.is_cancelled():
             self.on_paused()
             while self.pause_event.is_set() and not self.is_cancelled():
+                self._beat()  # paused on purpose, not hung
                 time.sleep(0.15)
 
     def _sleep(self, seconds: float) -> None:
         end = time.time() + max(0.0, seconds)
         while not self.is_cancelled():
+            self._beat()  # a planned wait, not a hung browser call
             self._hold_if_paused()
             remaining = end - time.time()
             if remaining <= 0:
@@ -505,6 +676,9 @@ class AmazonScraper:
         return any(marker in message for marker in _DEAD_SESSION_MARKERS)
 
     def _raise_if_dead(self, exc: BaseException) -> None:
+        reason = self._watchdog_reason()
+        if reason:
+            raise BrowserCrashed(reason) from exc
         if self._is_dead(exc):
             raise BrowserCrashed(self._short(exc)) from exc
 
@@ -673,7 +847,7 @@ class AmazonScraper:
             self.log(msg, "warning")
             self.on_captcha(msg)
             while not self.is_cancelled() and not self.resume_event.wait(0.25):
-                pass
+                self._beat()  # waiting for the user to solve the CAPTCHA
             if self.is_cancelled():
                 return
             self._sleep(1.0)
@@ -2408,12 +2582,18 @@ class AmazonScraper:
             )
             ok = False
             self._crash_counts[asin] = self._crash_counts.get(asin, 0) + 1
+            rows_before = len(self.variation_rows)
             try:
                 ok = self._process_listing(product, n, total)
             except BrowserCrashed:
                 raise
             except Exception as exc:
-                self.log(f"Could not process {asin}: {self._short(exc)}", "error")
+                if not self._watchdog_reason():
+                    self.log(f"Could not process {asin}: {self._short(exc)}", "error")
+            if self._watchdog_reason():
+                # Force-closed mid-product: drop the half-read rows and retry it in a new browser.
+                del self.variation_rows[rows_before:]
+                raise BrowserCrashed(self._watchdog_reason())
             self._crash_counts.pop(asin, None)
             self._pdp_next_index = n
 
@@ -2560,15 +2740,22 @@ class AmazonScraper:
             )
             ok = False
             self._crash_counts[asin] = self._crash_counts.get(asin, 0) + 1
+            rows_before = len(self.asin_rows)
             try:
                 ok = self._process_asin(item, n, total)
             except BrowserCrashed:
                 raise
             except Exception as exc:
-                self.log(f"Could not process {asin}: {self._short(exc)}", "error")
-                self.asin_rows.append(self._asin_row(
-                    item, self._asin_url(item), status="Failed", error=self._short(exc),
-                ))
+                if not self._watchdog_reason():
+                    self.log(f"Could not process {asin}: {self._short(exc)}", "error")
+                    self.asin_rows.append(self._asin_row(
+                        item, self._asin_url(item), status="Failed", error=self._short(exc),
+                    ))
+            if self._watchdog_reason():
+                # The browser was force-closed mid-product: drop whatever was half-read and
+                # retry this product in a new browser.
+                del self.asin_rows[rows_before:]
+                raise BrowserCrashed(self._watchdog_reason())
             self._crash_counts.pop(asin, None)
             self._asin_next_index = n
 
@@ -2915,28 +3102,52 @@ class AmazonScraper:
             self._finished = True
 
     def _run_session(self, pages: int) -> None:
+        # Each session is a new incognito browser with no cookies, so the delivery location
+        # must be set again; otherwise a restarted run captures Amazon's default pincode.
+        self.zip_verified = False
+        watchdog = _BrowserWatchdog(self)
+        self._watchdog = watchdog
+        watchdog.start()
+        context = None
+        entered = False
+        error: BaseException | None = None
         try:
-            with SB(
+            context = SB(
                 uc=True,
                 incognito=True,
                 locale="en",
                 headless=self.headless,
                 window_size="1400,900",
-            ) as browser:
-                self.sb = browser
-                self._session_body(pages)
-        except BrowserCrashed:
-            if self._finished:
-                return
-            raise
-        except Exception as exc:
-            if self._is_dead(exc) and not self._finished:
-                raise BrowserCrashed(self._short(exc)) from exc
-            if self._finished:
-                return
-            raise
+            )
+            self.sb = context.__enter__()
+            entered = True
+            self._session_body(pages)
+        except BaseException as exc:  # includes asyncio.CancelledError from the watchdog
+            error = exc
         finally:
+            watchdog.stop()
+            self._watchdog = None
+            if entered:
+                # After a watchdog trip the browser is already killed; its shutdown only waits
+                # on a dead connection, so don't hold the restart (or Stop) for the full timeout.
+                timeout = TRIPPED_CLOSE_TIMEOUT if watchdog.reason else self.session_close_timeout
+                self._close_session(context, timeout)
             self.sb = None
+
+        if watchdog.reason:
+            if self._finished:
+                return
+            raise BrowserCrashed(watchdog.reason) from error
+        if error is None or isinstance(error, BrowserCrashed):
+            if error is None or self._finished:
+                return
+            raise error
+        if isinstance(error, Exception):
+            if self._is_dead(error) and not self._finished:
+                raise BrowserCrashed(self._short(error)) from error
+            if self._finished:
+                return
+        raise error
 
     def run(self, pages: int) -> dict[str, Any]:
         self.log("=" * 62)
@@ -2951,6 +3162,10 @@ class AmazonScraper:
         self.log("=" * 62)
 
         fatal = ""
+        # MAX_BROWSER_RESTARTS limits crashes in a row with no progress in between, so a long
+        # run that hits a few unrelated hangs keeps going, while a browser that keeps dying stops.
+        restarts_in_a_row = 0
+        marker_at_last_crash = None
         try:
             while not self.is_cancelled():
                 try:
@@ -2960,17 +3175,23 @@ class AmazonScraper:
                     if self.is_cancelled():
                         break
                     self.browser_restarts += 1
-                    if self.browser_restarts > MAX_BROWSER_RESTARTS:
-                        fatal = f"Browser crashed {self.browser_restarts} times; giving up. Last error: {exc}"
+                    marker = self._progress_marker()
+                    restarts_in_a_row = 1 if marker != marker_at_last_crash else restarts_in_a_row + 1
+                    marker_at_last_crash = marker
+                    if restarts_in_a_row > MAX_BROWSER_RESTARTS:
+                        fatal = (
+                            f"Browser crashed {restarts_in_a_row} times in a row without progress; "
+                            f"giving up. Last error: {exc}"
+                        )
                         self.log(fatal, "error")
                         break
                     self.log(
                         f"Browser session lost ({exc}). Restarting browser "
-                        f"{self.browser_restarts}/{MAX_BROWSER_RESTARTS} and resuming…",
+                        f"{restarts_in_a_row}/{MAX_BROWSER_RESTARTS} and resuming…",
                         "warning",
                     )
                     self.progress("Restarting browser", self._last_pct, "Restarting the browser and resuming where it stopped…")
-                    self._sleep(random.uniform(3, 6))
+                    self._sleep(random.uniform(*self.restart_delay))
         except Exception as exc:
             fatal = self._short(exc, 400)
             self.log(f"Unexpected engine error: {exc}", "error")

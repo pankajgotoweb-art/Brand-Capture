@@ -1,5 +1,8 @@
 PySide6>=6.7
-seleniumbase>=4.30
+# Pinned: SeleniumBase changes how UC mode drives Chrome between releases (4.60 made sb.open()
+# switch to CDP mode). Upgrade on purpose and re-test a long run, never by accident on a rebuild.
+seleniumbase==4.60.2
+psutil>=5.9
 beautifulsoup4>=4.12
 lxml>=5.0
 openpyxl>=3.1
