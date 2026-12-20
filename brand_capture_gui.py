@@ -1507,10 +1507,12 @@ class ComboPopup(QWidget):
 
     def _choose(self, item: QListWidgetItem) -> None:
         index = int(item.data(Qt.UserRole))
+        combo = self.combo
         self.close()
-        if index != self.combo.currentIndex():
-            self.combo.setCurrentIndex(index)
-        self.combo.activated.emit(index)
+        # Apply the choice only after this click/key event has fully returned. A change handler may open a modal
+        # dialog (Backdrop -> "Custom image…" opens a file dialog) whose nested event loop can delete this popup
+        # (WA_DeleteOnClose) and its list; Qt would then return into the freed list and crash natively.
+        QTimer.singleShot(0, combo, lambda: combo._apply_choice(index))
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
         if event.type() == QEvent.KeyPress:
@@ -1596,6 +1598,14 @@ class PillComboBox(QComboBox):
         if self._popup is not None:
             self._popup.close()
         super().hidePopup()
+
+    def _apply_choice(self, index: int) -> None:
+        """Called (deferred) by ComboPopup once the popup's own event handling is over."""
+        if not (0 <= index < self.count()):
+            return
+        if index != self.currentIndex():
+            self.setCurrentIndex(index)
+        self.activated.emit(index)
 
     def _popup_closed(self, popup: ComboPopup) -> None:
         if self._popup is popup:
