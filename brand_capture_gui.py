@@ -28,7 +28,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
-    QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+    QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout, QListWidget, QListWidgetItem, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedLayout,
     QSplitterHandle, QSystemTrayIcon, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
@@ -59,6 +59,17 @@ RUN_LOGS_KEEP = 30
 CRASH_LOG_MAX = 1024 * 1024
 CRASH_REPEAT_SECONDS = 5.0  # the same traceback is not logged / shown again within this window
 BACKDROP_MAX_PX = 1600  # custom raster backdrops are decoded downscaled to at most this long side
+# Backdrop image options (Appearance panel). Labels and stored values, in combo order.
+BACKDROP_POSITIONS = [
+    ("Bottom right", "bottom-right"), ("Bottom left", "bottom-left"), ("Bottom center", "bottom-center"),
+    ("Top right", "top-right"), ("Top left", "top-left"), ("Top center", "top-center"),
+    ("Center right", "center-right"), ("Center left", "center-left"), ("Center", "center"),
+]
+BACKDROP_FITS = [("Fit (keep shape)", "fit"), ("Fill area (crop)", "fill"), ("Stretch to area", "stretch")]
+BACKDROP_AREAS = [("Activity log only", "log"), ("Whole log card", "card")]
+BACKDROP_STYLE_DEFAULTS: dict[str, Any] = {
+    "position": "bottom-right", "fit": "fit", "size": 100, "blur": 0, "gray": False, "flip": False, "area": "log",
+}
 FORCE_QUIT_AFTER_MS = 30000  # offer "Force quit" if a requested stop has not finished by then
 
 # Global switch read by every paint/animation helper. Set from View -> Reduce motion.
@@ -122,7 +133,7 @@ def build_palette(name: str) -> dict[str, str]:
         }
     else:
         p = {
-            "bg": "#0F1E2C", "surface": "#142636", "raised": "#1A2E40", "input": "#1A2E40",
+            "bg": "#0A111B", "surface": "#142636", "raised": "#1A2E40", "input": "#1A2E40",
             "border": "#23394C", "track": "#2A3F52", "switch_off": "#31485D",
             "soft": "#1D3347", "soft_dis": "#172A3B",
             "text": "#E6EFF5", "muted": "#93A6B8",
@@ -150,6 +161,19 @@ def build_palette(name: str) -> dict[str, str]:
     p["success_line"] = tint(p["success"], 0.35)
     p["warning_line"] = tint(p["warning"], 0.35)
     p["danger_line"] = tint(p["danger"], 0.35)
+    # Stylesheet-only surface colours. Dark mode uses translucent "glass" over the painted glow background
+    # (AuroraBackground); light mode keeps the solid colours it always had.
+    if p["name"] == "Dark":
+        p.update({
+            "glass": "rgba(16,26,40,168)", "glass_border": "rgba(255,255,255,26)",
+            "glass_tile": "rgba(255,255,255,11)", "glass_input": "rgba(4,10,18,110)",
+            "glass_header": "rgba(8,14,24,120)", "glass_status": "rgba(6,10,18,150)",
+        })
+    else:
+        p.update({
+            "glass": p["surface"], "glass_border": p["border"], "glass_tile": p["raised"],
+            "glass_input": p["surface"], "glass_header": p["surface"], "glass_status": p["bg"],
+        })
     return p
 
 
@@ -157,7 +181,6 @@ PAL: dict[str, str] = build_palette("Light")
 
 QSS_TEMPLATE = Template("""
 QMainWindow, QDialog, QMessageBox, QProgressDialog { background: $bg; }
-QWidget#central { background: $bg; }
 QWidget { color: $text; }
 QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 5px 9px; border-radius: 8px; }
 QLabel { background: transparent; }
@@ -168,7 +191,7 @@ QMenu::item:selected { background: $accent_soft; color: $accent_fg; }
 QMenu::item:disabled { color: $dim; }
 QMenu::separator { height: 1px; background: $border; margin: 5px 8px; }
 
-QFrame#header { background: $surface; border: none; border-bottom: 1px solid $border; }
+QFrame#header { background: $glass_header; border: none; border-bottom: 1px solid $glass_border; }
 QFrame#updateBanner { background: $accent_soft; border: none; border-top: 1px solid $accent_line; }
 QLabel#updateText { color: $text; font-weight: 600; }
 QLabel#logoTile { background: $logo_bg; border-radius: 10px; }
@@ -187,7 +210,7 @@ QLabel#sliderValue { color: $accent_fg; font-weight: 600; }
 QFrame#hline { background: $border; max-height: 1px; min-height: 1px; border: none; }
 QFrame#vline { background: $border; max-width: 1px; min-width: 1px; border: none; }
 
-QFrame#card, QFrame#toolbar { background: $surface; border: 1px solid $border; border-radius: 14px; }
+QFrame#card, QFrame#toolbar { background: $glass; border: 1px solid $glass_border; border-radius: 16px; }
 QFrame#statCard, QFrame#fileRow { background: $raised; border: 1px solid $border; border-radius: 10px; }
 QFrame#infoBox { background: $raised; border: 1px solid $border; border-radius: 10px; }
 QLabel#infoTitle { font-size: 9pt; font-weight: 600; }
@@ -212,14 +235,15 @@ QLabel#statusText[state="running"] { color: $accent_fg; }
 QLabel#statusText[state="warn"] { color: $warning_fg; }
 QLabel#statusText[state="error"] { color: $danger_fg; }
 
-QFrame#settingsCard { background: $surface; border: 1px solid $border; border-radius: 14px; }
+QFrame#settingsCard { background: $glass; border: 1px solid $glass_border; border-radius: 18px; }
+QFrame#settingsGroup { background: $glass_tile; border: 1px solid $glass_border; border-radius: 14px; }
 QScrollArea#settingsArea, QScrollArea#summaryScroll, QScrollArea#rightScroll { background: transparent; border: none; }
 QScrollArea#settingsArea > QWidget > QWidget, QScrollArea#summaryScroll > QWidget > QWidget, QScrollArea#rightScroll > QWidget > QWidget { background: transparent; }
 QWidget#settingsInner, QWidget#summaryInner { background: transparent; }
 QFrame#logPane { background: transparent; border: 1px solid $border; border-radius: 12px; }
 
 QLineEdit, QPlainTextEdit, QTextBrowser, QComboBox, QSpinBox {
-    background: $input; border: 1px solid $border; border-radius: 8px; padding: 7px 12px;
+    background: $glass_input; border: 1px solid $glass_border; border-radius: 8px; padding: 7px 12px;
     selection-background-color: $btn; selection-color: $on_accent;
 }
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid $accent; }
@@ -227,9 +251,21 @@ QLineEdit[invalid="true"], QLineEdit[invalid="true"]:focus { border: 1px solid $
 QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: $dim; background: $soft_dis; }
 QPlainTextEdit#logView, QPlainTextEdit#logView:focus { background: transparent; border: none; border-radius: 12px; padding: 8px 12px; }
 QLineEdit#logFilter { padding: 7px 12px; }
-QComboBox { font-weight: 500; }
-QComboBox::drop-down { border: none; width: 30px; subcontrol-origin: padding; subcontrol-position: center right; }
-QComboBox::down-arrow { image: url($chevron); width: 12px; height: 12px; }
+QComboBox { font-weight: 500; border-radius: 10px; padding: 8px 12px; }
+QComboBox:hover { background: $raised; border-color: $accent_line; }
+QComboBox[open="true"] { border: 1px solid $accent; }
+QComboBox::drop-down { border: none; width: 34px; subcontrol-origin: padding; subcontrol-position: center right; }
+QComboBox::down-arrow { image: url($chevrons); width: 14px; height: 14px; }
+QFrame#comboPopup { background: $surface; border: 1px solid $border; border-radius: 14px; }
+QListWidget#comboList { background: transparent; border: none; outline: 0; padding: 0; }
+QListWidget#comboList::item {
+    background: $raised; color: $text; border: 1px solid transparent; border-radius: 10px;
+    padding: 8px 12px; margin: 2px 0;
+}
+QListWidget#comboList::item:hover { background: $hover; border-color: $border; }
+QListWidget#comboList::item:selected { background: $accent_soft; color: $accent_fg; border-color: $accent_line; }
+QLineEdit#comboSearch { background: $raised; border: 1px solid transparent; border-radius: 10px; padding: 8px 10px; }
+QLineEdit#comboSearch:focus { border: 1px solid $accent_line; }
 QComboBox QAbstractItemView {
     background: $surface; border: 1px solid $border; selection-background-color: $accent_soft;
     selection-color: $accent_fg; outline: 0; padding: 4px;
@@ -325,7 +361,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 
-QStatusBar { background: $bg; border-top: 1px solid $border; }
+QStatusBar { background: $glass_status; border-top: 1px solid $glass_border; }
 QStatusBar::item { border: none; }
 QStatusBar QLabel { color: $muted; font-size: 9pt; }
 """)
@@ -470,8 +506,31 @@ def _chevron_path(up: bool = False) -> str:
     return path.as_posix()
 
 
+def _chevrons_path() -> str:
+    """Up-and-down chevrons PNG for dropdown boxes (shows the box opens a list)."""
+    import tempfile
+    path = Path(tempfile.gettempdir()) / f"brandcapture_chevrons_{PAL['name']}_v1.png"
+    try:
+        pm = QPixmap(28, 28)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(PAL["muted"]), 2.4)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(9, 11), QPointF(14, 6), QPointF(19, 11)])
+        p.drawPolyline([QPointF(9, 17), QPointF(14, 22), QPointF(19, 17)])
+        p.end()
+        pm.save(str(path), "PNG")
+    except Exception:
+        pass
+    return path.as_posix()
+
+
 def build_qss() -> str:
-    return QSS_TEMPLATE.substitute(dict(PAL, chevron=_chevron_path(False), chevron_up=_chevron_path(True)))
+    return QSS_TEMPLATE.substitute(dict(
+        PAL, chevron=_chevron_path(False), chevron_up=_chevron_path(True), chevrons=_chevrons_path()))
 
 
 def build_qpalette() -> QPalette:
@@ -1002,10 +1061,13 @@ class MetricCard(QFrame):
             g.setColorAt(1.0, QColor(PAL["hl_b"]))
             p.setBrush(QBrush(g))
             p.setPen(QPen(mix_color(PAL["border"], PAL["accent"], 0.45), 1) if PAL["name"] == "Dark" else Qt.NoPen)
+        elif PAL["name"] == "Dark":  # glass, like the other cards over the glow background
+            p.setBrush(QColor(16, 26, 40, 168))
+            p.setPen(QPen(QColor(255, 255, 255, 26), 1))
         else:
             p.setBrush(QColor(PAL["surface"]))
             p.setPen(QPen(QColor(PAL["border"]), 1))
-        p.drawRoundedRect(r, 14, 14)
+        p.drawRoundedRect(r, 16, 16)
 
 
 class PulseBadge(QLabel):
@@ -1296,6 +1358,252 @@ class SparkleOverlay(AnimatedSvg):
         self.deleteLater()
 
 
+class AuroraBackground(QWidget):
+    """The window background. Dark mode: deep navy with a teal glow (top left), a plum glow (right), soft
+    liquid blobs and faint diagonal lines, so the translucent glass cards above it pick up colour.
+    Light mode: the plain background colour. Rendered once per size into a cached pixmap."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cache: QPixmap | None = None
+        self._key: tuple = ()
+
+    def invalidate(self) -> None:
+        self._cache, self._key = None, ()
+        self.update()
+
+    def _render(self, w: int, h: int) -> QPixmap:
+        from PySide6.QtGui import QRadialGradient
+        dpr = max(1.0, self.devicePixelRatioF())
+        pm = QPixmap(max(1, int(w * dpr)), max(1, int(h * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        base = QLinearGradient(0, 0, w * 0.35, h)
+        base.setColorAt(0.0, QColor("#0D1A28"))
+        base.setColorAt(0.55, QColor("#09101A"))
+        base.setColorAt(1.0, QColor("#0B0D18"))
+        p.fillRect(QRectF(0, 0, w, h), QBrush(base))
+
+        def glow(cx: float, cy: float, radius: float, color: QColor) -> None:
+            g = QRadialGradient(QPointF(cx, cy), radius)
+            g.setColorAt(0.0, color)
+            fade = QColor(color)
+            fade.setAlpha(0)
+            g.setColorAt(1.0, fade)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(g))
+            p.drawEllipse(QPointF(cx, cy), radius, radius)
+
+        big = max(w, h)
+        glow(w * 0.02, h * 0.0, big * 0.42, QColor(38, 120, 140, 120))   # teal, top left
+        glow(w * 1.0, h * 0.28, big * 0.38, QColor(110, 40, 80, 105))    # plum, right
+        glow(w * 0.78, h * 1.05, big * 0.30, QColor(70, 42, 90, 70))     # violet, bottom right
+        # soft liquid blobs
+        for cx, cy, rr, a in ((0.86, 0.62, 0.16, 26), (0.70, 0.86, 0.11, 20), (0.95, 0.92, 0.13, 22),
+                              (0.10, 0.95, 0.12, 14)):
+            glow(w * cx, h * cy, big * rr, QColor(150, 140, 175, a))
+        # faint diagonal lines, top left and bottom right
+        pen = QPen(QColor(255, 255, 255, 13), 1.2)
+        p.setPen(pen)
+        step = 22
+        for i in range(9):
+            o = i * step
+            p.drawLine(QPointF(o, 0), QPointF(0, o * 0.9 + 40))
+        for i in range(9):
+            o = i * step
+            p.drawLine(QPointF(w - o, h), QPointF(w, h - o * 0.9 - 40))
+        p.end()
+        return pm
+
+    def paintEvent(self, e: Any) -> None:  # noqa: N802
+        p = QPainter(self)
+        if PAL["name"] != "Dark":
+            p.fillRect(self.rect(), QColor(PAL["bg"]))
+            return
+        key = (self.width(), self.height(), self.devicePixelRatioF())
+        if self._cache is None or key != self._key:
+            self._cache, self._key = self._render(self.width(), self.height()), key
+        p.drawPixmap(0, 0, self._cache)
+
+
+class ComboPopup(QWidget):
+    """Floating dropdown list for PillComboBox: a rounded card with a soft shadow, rounded item rows,
+    and a search box when the list is long. Keyboard: type to search, Up/Down, Enter, Esc."""
+
+    SHADOW = 14  # transparent margin around the card for the drop shadow
+    SEARCH_FROM = 7  # show the search box when the combo has at least this many items
+    MAX_ROWS = 7
+
+    def __init__(self, combo: "PillComboBox") -> None:
+        super().__init__(combo, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.combo = combo
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(self.SHADOW, self.SHADOW - 6, self.SHADOW, self.SHADOW + 4)
+        card = QFrame()
+        card.setObjectName("comboPopup")
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(28)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QColor(0, 0, 0, 120 if PAL["name"] == "Dark" else 45))
+        card.setGraphicsEffect(shadow)
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(6)
+        self.search: QLineEdit | None = None
+        if combo.count() >= self.SEARCH_FROM:
+            self.search = QLineEdit()
+            self.search.setObjectName("comboSearch")
+            self.search.setPlaceholderText("Search")
+            self.search.setAccessibleName("Search options")
+            self.search.setClearButtonEnabled(True)
+            self.search.addAction(make_icon("search", "muted", 16), QLineEdit.LeadingPosition)
+            self.search.textChanged.connect(self._filter)
+            self.search.installEventFilter(self)
+            lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setObjectName("comboList")
+        self.list.setFrameShape(QFrame.NoFrame)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.list.setTextElideMode(Qt.ElideRight)
+        self.list.setUniformItemSizes(True)
+        self.list.setMouseTracking(True)
+        for i in range(combo.count()):
+            item = QListWidgetItem(combo.itemText(i))
+            item.setData(Qt.UserRole, i)
+            icon = combo.itemIcon(i)
+            if not icon.isNull():
+                item.setIcon(icon)
+            self.list.addItem(item)
+        if 0 <= combo.currentIndex() < self.list.count():
+            self.list.setCurrentRow(combo.currentIndex())
+        self.list.itemClicked.connect(self._choose)
+        self.list.itemActivated.connect(self._choose)
+        self.list.installEventFilter(self)
+        lay.addWidget(self.list)
+
+    # -- behaviour ------------------------------------------------------------
+    def _row_height(self) -> int:
+        return max(36, self.list.sizeHintForRow(0) if self.list.count() else 36)
+
+    def _visible_rows(self) -> list[int]:
+        return [r for r in range(self.list.count()) if not self.list.item(r).isHidden()]
+
+    def _filter(self, text: str) -> None:
+        needle = text.strip().lower()
+        first = None
+        for r in range(self.list.count()):
+            hide = bool(needle) and needle not in self.list.item(r).text().lower()
+            self.list.item(r).setHidden(hide)
+            if not hide and first is None:
+                first = r
+        cur = self.list.currentRow()
+        if first is not None and (cur < 0 or self.list.item(cur).isHidden()):
+            self.list.setCurrentRow(first)
+
+    def _choose(self, item: QListWidgetItem) -> None:
+        index = int(item.data(Qt.UserRole))
+        self.close()
+        if index != self.combo.currentIndex():
+            self.combo.setCurrentIndex(index)
+        self.combo.activated.emit(index)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.KeyPress:
+            key = event.key()
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                item = self.list.currentItem()
+                if item is not None and not item.isHidden():
+                    self._choose(item)
+                return True
+            if key == Qt.Key_Escape:
+                self.close()
+                return True
+            if obj is self.search and key in (Qt.Key_Up, Qt.Key_Down):
+                rows = self._visible_rows()
+                if rows:
+                    cur = self.list.currentRow()
+                    pos = rows.index(cur) if cur in rows else -1
+                    pos = min(len(rows) - 1, pos + 1) if key == Qt.Key_Down else max(0, pos - 1)
+                    self.list.setCurrentRow(rows[pos])
+                return True
+            if obj is self.list and self.search is not None and event.text() and event.text().isprintable():
+                self.search.setFocus()
+                self.search.insert(event.text())
+                return True
+        return super().eventFilter(obj, event)
+
+    def popup(self) -> None:
+        combo = self.combo
+        rows = min(self.MAX_ROWS, max(1, self.list.count()))
+        m = self.layout().contentsMargins()
+        width = combo.width() + m.left() + m.right()
+        # Measure the real row geometry (QSS padding/margins make sizeHintForRow unreliable).
+        self.list.setFixedSize(max(1, combo.width() - 12), 4000)
+        self.list.doItemsLayout()
+        if self.list.count():
+            list_h = self.list.visualItemRect(self.list.item(rows - 1)).bottom() + 4
+            if self.list.count() > rows:  # show a sliver of the next row so it is clear the list scrolls
+                list_h += self.list.visualItemRect(self.list.item(0)).height() // 2
+        else:
+            list_h = self._row_height()
+        self.list.setMinimumSize(0, 0)
+        self.list.setMaximumSize(16777215, 16777215)
+        self.list.setFixedHeight(list_h)
+        search_h = (self.search.sizeHint().height() + 6) if self.search is not None else 0
+        height = list_h + search_h + 12 + m.top() + m.bottom()
+        below = combo.mapToGlobal(combo.rect().bottomLeft())
+        x, y = below.x() - m.left(), below.y() + 6 - m.top()
+        screen = combo.screen().availableGeometry() if combo.screen() is not None else None
+        if screen is not None:
+            if y + height > screen.bottom():  # not enough room below: open above the box
+                y = combo.mapToGlobal(combo.rect().topLeft()).y() - 6 - height + m.bottom()
+            x = max(screen.left(), min(x, screen.right() - width))
+        self.setGeometry(x, y, width, height)
+        self.show()
+        (self.search or self.list).setFocus()
+        if self.list.currentItem() is not None:
+            self.list.scrollToItem(self.list.currentItem(), QListWidget.PositionAtCenter)
+
+    def closeEvent(self, e: Any) -> None:  # noqa: N802
+        self.combo._popup_closed(self)
+        super().closeEvent(e)
+
+
+class PillComboBox(QComboBox):
+    """QComboBox with the app's own dropdown (ComboPopup) in place of the plain native list."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._popup: ComboPopup | None = None
+        self._closed_at = 0.0
+        self.setCursor(Qt.PointingHandCursor)
+
+    def showPopup(self) -> None:  # noqa: N802
+        if self._popup is not None or not self.isEnabled():
+            return
+        if time.monotonic() - self._closed_at < 0.25:  # the click that closed the list must not reopen it
+            return
+        self._popup = ComboPopup(self)
+        set_prop(self, "open", True)
+        self._popup.popup()
+
+    def hidePopup(self) -> None:  # noqa: N802
+        if self._popup is not None:
+            self._popup.close()
+        super().hidePopup()
+
+    def _popup_closed(self, popup: ComboPopup) -> None:
+        if self._popup is popup:
+            self._popup = None
+            self._closed_at = time.monotonic()
+            set_prop(self, "open", False)
+
+
 class BackdropCard(QFrame):
     """The log/tabs card. Paints an optional backdrop illustration BEHIND its content (bottom-right/left).
 
@@ -1313,6 +1621,7 @@ class BackdropCard(QFrame):
         self.path = ""
         self.opacity_pct: int | None = None  # None -> theme default (22 % dark / 14 % light)
         self.side = "right"
+        self.style = dict(BACKDROP_STYLE_DEFAULTS)  # position / fit / size / blur / gray / flip / area
         self._sprite: SvgSprite | None = None
         self._built = False
         self._image: Any = None
@@ -1328,13 +1637,21 @@ class BackdropCard(QFrame):
         engine.add_sprite(self)
 
     # -- configuration ------------------------------------------------------
-    def configure(self, mode: str, path: str = "", opacity_pct: int | None = None, side: str = "right") -> bool:
+    def configure(self, mode: str, path: str = "", opacity_pct: int | None = None, side: str = "right",
+                  style: dict[str, Any] | None = None) -> bool:
         """Returns False when a custom image could not be loaded (the backdrop is then switched off).
 
-        The art is rebuilt only when the mode or path changes; opacity / side changes are repaint-only."""
+        ``style`` holds the image options (see BACKDROP_STYLE_DEFAULTS); a "position" in it overrides ``side``.
+        The art is rebuilt only when the mode or path changes; the other options are repaint-only."""
         from PySide6.QtGui import QImageReader
         rebuild = (not self._built) or mode != self.mode or path != self.path
         self.opacity_pct, self.side = opacity_pct, side
+        new_style = dict(BACKDROP_STYLE_DEFAULTS)
+        new_style["position"] = "bottom-left" if side == "left" else "bottom-right"
+        new_style.update(style or {})
+        if new_style != self.style:
+            self.style = new_style
+            self._cache, self._cache_key = None, None
         if not rebuild:
             self.update()
             return True
@@ -1391,25 +1708,97 @@ class BackdropCard(QFrame):
         return 1.0
 
     def _bounds(self) -> QRect:
-        """Area the art may occupy: the art_bounds widget (e.g. the log tabs) so it never sits behind controls."""
+        """Area the art may occupy: the art_bounds widget (e.g. the log tabs) so it never sits behind controls,
+        or the whole card when the "area" option is "card"."""
+        if self.style.get("area") == "card":
+            return self.rect().adjusted(2, 2, -2, -2)
         if self.art_bounds is not None and self.art_bounds.isVisible():
             return self.art_bounds.geometry()
         return self.rect()
 
     def _target_size(self) -> tuple[int, int]:
         b = self._bounds()
+        if self.style.get("fit") in ("fill", "stretch"):
+            return max(1, b.width()), max(1, b.height())
         h = max(220.0, min(520.0, b.height() * 0.85))
         h = min(h, b.height() - 8.0)
         w = h * self._aspect()
         max_w = b.width() * 0.7
         if w > max_w:
             w, h = max_w, max_w / self._aspect()
+        k = max(0.2, min(2.0, int(self.style.get("size", 100)) / 100.0))
+        w, h = w * k, h * k
+        if w > b.width() - 16:  # never larger than the area itself
+            w, h = b.width() - 16.0, (b.width() - 16.0) / self._aspect()
+        if h > b.height() - 8:
+            w, h = (b.height() - 8.0) * self._aspect(), b.height() - 8.0
         return max(1, int(w)), max(1, int(h))
 
     def _place(self, w: int, h: int) -> QRect:
         b = self._bounds()
-        x = b.right() - w - 8 if self.side == "right" else b.left() + 8
-        return QRect(x, b.bottom() - h - 4, w, h)
+        if self.style.get("fit") in ("fill", "stretch"):
+            return QRect(b.left(), b.top(), w, h)
+        pos = str(self.style.get("position", "bottom-right"))
+        vert, _, horiz = pos.partition("-") if "-" in pos else ("center", "", "center")
+        x = {"left": b.left() + 8, "right": b.right() - w - 8}.get(horiz, b.left() + (b.width() - w) // 2)
+        y = {"top": b.top() + 4, "bottom": b.bottom() - h - 4}.get(vert, b.top() + (b.height() - h) // 2)
+        return QRect(x, y, w, h)
+
+    def _has_effects(self) -> bool:
+        return bool(self.style.get("gray") or self.style.get("flip") or int(self.style.get("blur", 0)))
+
+    def _effects(self, img: Any) -> Any:
+        """Apply flip, black & white and blur to a QImage (alpha is kept)."""
+        from PySide6.QtGui import QImage
+        img = img.convertToFormat(QImage.Format_ARGB32)
+        if self.style.get("flip"):
+            img = img.mirrored(True, False)
+        if self.style.get("gray"):
+            alpha = img.convertToFormat(QImage.Format_Alpha8)
+            img = img.convertToFormat(QImage.Format_Grayscale8).convertToFormat(QImage.Format_ARGB32)
+            img.setAlphaChannel(alpha)
+        blur = int(self.style.get("blur", 0))
+        if blur > 0 and img.width() > 2 and img.height() > 2:
+            w, h = img.width(), img.height()
+            k = 1.0 + blur * 1.6  # cheap blur: shrink then smooth-scale back up (twice for a softer result)
+            for _ in range(2):
+                small = img.scaled(max(1, int(w / k)), max(1, int(h / k)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                img = small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        return img
+
+    def _render_sprite(self, p: QPainter, rect: QRectF) -> None:
+        sp = self._sprite
+        if sp is None or sp.renderer is None:
+            return
+        fit = self.style.get("fit", "fit")
+        if fit == "stretch":
+            sp.renderer.render(p, rect)
+        elif fit == "fill":
+            vb = sp.renderer.viewBoxF().size()
+            if vb.width() <= 0 or vb.height() <= 0:
+                return
+            s = max(rect.width() / vb.width(), rect.height() / vb.height())
+            w, h = vb.width() * s, vb.height() * s
+            p.save()
+            p.setClipRect(rect, Qt.IntersectClip)
+            sp.renderer.render(p, QRectF(rect.x() + (rect.width() - w) / 2, rect.y() + (rect.height() - h) / 2, w, h))
+            p.restore()
+        else:
+            sp.paint(p, rect)
+
+    def _sprite_frame(self, rect: QRect) -> QPixmap:
+        """The current animation frame with the effects applied (only used when an effect is on)."""
+        from PySide6.QtGui import QImage
+        dpr = max(1.0, self.devicePixelRatioF())
+        img = QImage(max(1, int(rect.width() * dpr)), max(1, int(rect.height() * dpr)), QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        ip = QPainter(img)
+        ip.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self._render_sprite(ip, QRectF(0, 0, img.width(), img.height()))
+        ip.end()
+        pm = QPixmap.fromImage(self._effects(img))
+        pm.setDevicePixelRatio(dpr)
+        return pm
 
     def _art_rect(self) -> QRect | None:
         b = self._bounds()
@@ -1429,7 +1818,17 @@ class BackdropCard(QFrame):
         if key == self._cache_key:
             return
         dpr = max(1.0, self.devicePixelRatioF())
-        scaled = self._image.scaled(int(key[0] * dpr), int(key[1] * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        tw, th = int(key[0] * dpr), int(key[1] * dpr)
+        fit = self.style.get("fit", "fit")
+        if fit == "stretch":
+            scaled = self._image.scaled(tw, th, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        elif fit == "fill":
+            big = self._image.scaled(tw, th, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            scaled = big.copy((big.width() - tw) // 2, (big.height() - th) // 2, tw, th)
+        else:
+            scaled = self._image.scaled(tw, th, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if self._has_effects():
+            scaled = self._effects(scaled)
         pm = QPixmap.fromImage(scaled)
         pm.setDevicePixelRatio(dpr)
         self._cache, self._cache_key = pm, key
@@ -1473,7 +1872,10 @@ class BackdropCard(QFrame):
         p.setClipPath(clip)
         p.setOpacity(self.effective_opacity())
         if self._sprite is not None:
-            self._sprite.paint(p, QRectF(rect))
+            if self._has_effects():
+                p.drawPixmap(rect.topLeft(), self._sprite_frame(rect))
+            else:
+                self._render_sprite(p, QRectF(rect))
         elif self._image is not None:
             if self._cache is None:
                 self._rebuild_cache()
@@ -2062,8 +2464,9 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
-        central = QWidget()
+        central = AuroraBackground()
         central.setObjectName("central")
+        self.aurora = central
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         self.root_lay = root
@@ -2235,6 +2638,19 @@ class MainWindow(QMainWindow):
         return bar
 
     # ---- settings panel
+    def _group(self, panel: QVBoxLayout, text: str) -> QVBoxLayout:
+        """A settings group: its own rounded frosted tile in the sidebar, with a small caps title.
+        Returns the tile's layout, which the group's fields are added to."""
+        tile = QFrame()
+        tile.setObjectName("settingsGroup")
+        tile.setMinimumWidth(1)  # never forces the sidebar wider (see settingsInner)
+        lay = QVBoxLayout(tile)
+        lay.setContentsMargins(14, 12, 14, 14)
+        lay.setSpacing(4)
+        self._section(lay, text, first=True)
+        panel.addWidget(tile)
+        return lay
+
     def _section(self, layout: QVBoxLayout, text: str, first: bool = False) -> None:
         if not first:
             layout.addSpacing(16)
@@ -2315,14 +2731,18 @@ class MainWindow(QMainWindow):
         scroll.viewport().setAutoFillBackground(False)
         inner = QWidget()
         inner.setObjectName("settingsInner")
-        lay = QVBoxLayout(inner)
-        lay.setContentsMargins(20, 18, 20, 20)
-        lay.setSpacing(4)
+        # Never wider than the visible sidebar (horizontal scrolling is off): without this, one wide row in
+        # a single run mode made the scroll area grow the content past its right edge, so the fields and
+        # margins changed width when switching between Keyword search and ASIN list.
+        inner.setMinimumWidth(1)
+        panel_lay = QVBoxLayout(inner)
+        panel_lay.setContentsMargins(12, 14, 12, 16)
+        panel_lay.setSpacing(12)
 
         # Search
-        self._section(lay, "Search", first=True)
+        lay = self._group(panel_lay, "Search")
         form = self._form()
-        self.platform_combo = QComboBox()
+        self.platform_combo = PillComboBox()
         self.platform_combo.addItems(list(PLATFORMS))
         self.platform_combo.setCurrentText(DEFAULT_PLATFORM)
         self.platform_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -2330,7 +2750,7 @@ class MainWindow(QMainWindow):
         self.platform_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setting_widgets.append(self.platform_combo)
         form.addRow(self._flabel("Amazon marketplace"), self.platform_combo)
-        self.mode_combo = QComboBox()
+        self.mode_combo = PillComboBox()
         self.mode_combo.addItems(["Keyword search", "ASIN list"])
         self.mode_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.mode_combo.setAccessibleName("Run mode")
@@ -2379,20 +2799,24 @@ class MainWindow(QMainWindow):
         self.setting_widgets.append(self.asin_edit)
         aform.addRow(self._flabel("ASINs or product links, one per line"), self.asin_edit)
         ab.addLayout(aform)
+        # Count chip on its own row (like the keyword chip) and the import button on the next one: side by
+        # side they were wider than the sidebar, which pushed the whole panel past its right edge in ASIN mode.
         arow = QHBoxLayout()
         arow.setContentsMargins(0, 0, 0, 0)
-        arow.setSpacing(8)
-        self.asin_import_btn = QPushButton("Import Excel/CSV…")
-        self.asin_import_btn.clicked.connect(self._import_asin_file)
-        self.setting_widgets.append(self.asin_import_btn)
         self.asin_chip = QLabel("No ASINs")
         self.asin_chip.setObjectName("kwChip")
         self.asin_chip.setProperty("state", "empty")
         self.asin_chip.setAccessibleName("ASIN count")
-        arow.addWidget(self.asin_import_btn)
         arow.addWidget(self.asin_chip)
         arow.addStretch(1)
         ab.addLayout(arow)
+        self.asin_import_btn = QPushButton("Import Excel/CSV…")
+        self.asin_import_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.asin_import_btn.clicked.connect(self._import_asin_file)
+        bind_icon(self.asin_import_btn, "file-text", "text", 16)
+        self.setting_widgets.append(self.asin_import_btn)
+        ab.addSpacing(4)
+        ab.addWidget(self.asin_import_btn)
         ab.addWidget(wrapped_label("Excel/CSV needs an ASIN and/or Links column. Each product page is captured (title, price, stock, delivery date & charge, pincode) into one workbook."))
         self.asin_edit.textChanged.connect(self._update_asin_chip)
         lay.addWidget(self.asin_box)
@@ -2406,7 +2830,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(form)
 
         # Limits
-        self._section(lay, "Limits")
+        lay = self._group(panel_lay, "Limits")
         form = self._form()
         self.pages_spin = NoWheelSpinBox()
         self.pages_spin.setRange(1, 500)
@@ -2423,7 +2847,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(form)
 
         # Output
-        self._section(lay, "Output")
+        lay = self._group(panel_lay, "Output")
         form = self._form()
         folder_row = QHBoxLayout()
         folder_row.setSpacing(6)
@@ -2442,11 +2866,11 @@ class MainWindow(QMainWindow):
         self.outdir_edit.textChanged.connect(self._check_outdir)
 
         # Browser
-        self._section(lay, "Browser")
+        lay = self._group(panel_lay, "Browser")
         self.headless_switch = self._switch(lay, "Run browser in background", "Headless mode. Leave it off if you may need to solve a CAPTCHA.")
 
         # Filtering
-        self._section(lay, "Filtering")
+        lay = self._group(panel_lay, "Filtering")
         self.filter_switch = self._switch(lay, "Filter search cards to brand text", "Loose keyword match on each search card.")
         self.strict_switch = self._switch(lay, "Strict brand check on product page", "Rejects pages whose detected brand is not an exact match.")
         lay.addSpacing(12)
@@ -2466,9 +2890,9 @@ class MainWindow(QMainWindow):
         self.headless_switch.setChecked(DEFAULT_HEADLESS)
 
         # Appearance (not locked during a run)
-        self._section(lay, "Appearance")
+        lay = self._group(panel_lay, "Appearance")
         form = self._form()
-        self.backdrop_combo = QComboBox()
+        self.backdrop_combo = PillComboBox()
         self.backdrop_combo.addItems(["Default (Kitsu)", "Custom image…", "None"])
         self.backdrop_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.backdrop_combo.setAccessibleName("Backdrop image")
@@ -2491,24 +2915,75 @@ class MainWindow(QMainWindow):
         ol.addLayout(otop)
         ol.addWidget(self.backdrop_slider)
         form.addRow(opacity)
-        self.backdrop_pos = QComboBox()
-        self.backdrop_pos.addItems(["Bottom right", "Bottom left"])
-        self.backdrop_pos.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.backdrop_pos.setAccessibleName("Backdrop position")
-        form.addRow(self._flabel("Backdrop position"), self.backdrop_pos)
+        def combo(items: list[tuple[str, str]], name: str) -> QComboBox:
+            c = PillComboBox()
+            for label, value in items:
+                c.addItem(label, value)
+            c.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            c.setAccessibleName(name)
+            form.addRow(self._flabel(name), c)
+            return c
+
+        def slider_row(name: str, lo: int, hi: int, fmt: Any) -> tuple[QSlider, QLabel]:
+            box = QWidget()
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(0, 2, 0, 2)
+            bl.setSpacing(8)
+            top = QHBoxLayout()
+            top.setSpacing(8)
+            s = QSlider(Qt.Horizontal)
+            s.setRange(lo, hi)
+            s.setAccessibleName(name)
+            val = QLabel()
+            val.setObjectName("sliderValue")
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            val.setMinimumWidth(38)
+            s.valueChanged.connect(lambda v, _l=val: _l.setText(fmt(v)))
+            top.addWidget(self._flabel(name), 1)
+            top.addWidget(val)
+            bl.addLayout(top)
+            bl.addWidget(s)
+            form.addRow(box)
+            return s, val
+
+        self.backdrop_pos = combo(BACKDROP_POSITIONS, "Backdrop position")
+        self.backdrop_fit = combo(BACKDROP_FITS, "Image fit")
+        self.backdrop_size, self.backdrop_size_value = slider_row("Image size", 30, 200, lambda v: f"{v}%")
+        self.backdrop_blur, self.backdrop_blur_value = slider_row(
+            "Blur", 0, 10, lambda v: "Off" if v == 0 else str(v))
+        self.backdrop_area = combo(BACKDROP_AREAS, "Show behind")
         lay.addLayout(form)
+        self.backdrop_gray = ToggleSwitch("Black & white")
+        self.backdrop_flip = ToggleSwitch("Flip horizontally")
+        for sw in (self.backdrop_gray, self.backdrop_flip):
+            lay.addSpacing(6)
+            lay.addWidget(sw)
+        lay.addSpacing(8)
+        self.backdrop_reset = QPushButton("Reset image options")
+        self.backdrop_reset.setObjectName("outline")
+        self.backdrop_reset.setMinimumHeight(38)
+        self.backdrop_reset.setToolTip("Put position, fit, size, blur, colour, flip and opacity back to their defaults")
+        lay.addWidget(self.backdrop_reset)
         lay.addSpacing(4)
-        lay.addWidget(wrapped_label("Shown behind the activity log when that area is large enough. Custom art stays on this PC."))
+        lay.addWidget(wrapped_label("Shown behind the activity log when that area is large enough. Image size applies "
+                                    "to “Fit”; “Fill” and “Stretch” cover the whole area. Custom art stays on this PC."))
         self._backdrop_loading = True
         self._load_backdrop_settings()
         self._backdrop_loading = False
         self.backdrop_combo.currentIndexChanged.connect(self._on_backdrop_mode)
         self.backdrop_slider.valueChanged.connect(self._on_backdrop_changed)
         self.backdrop_slider.sliderReleased.connect(self._persist_backdrop)
-        self.backdrop_pos.currentIndexChanged.connect(self._on_backdrop_changed)
+        for c in (self.backdrop_pos, self.backdrop_fit, self.backdrop_area):
+            c.currentIndexChanged.connect(self._on_backdrop_changed)
+        for s in (self.backdrop_size, self.backdrop_blur):
+            s.valueChanged.connect(self._on_backdrop_changed)
+            s.sliderReleased.connect(self._persist_backdrop)
+        for sw in (self.backdrop_gray, self.backdrop_flip):
+            sw.toggled.connect(self._on_backdrop_changed)
+        self.backdrop_reset.clicked.connect(self._reset_backdrop_style)
 
         # Preferences
-        self._section(lay, "Preferences")
+        lay = self._group(panel_lay, "Preferences")
         self.remember_switch = self._switch(lay, "Remember these settings", "Restore the values above the next time the app opens.")
         lay.addSpacing(12)
         reset = QPushButton("Reset to defaults")
@@ -2517,7 +2992,7 @@ class MainWindow(QMainWindow):
         reset.clicked.connect(self._reset_defaults)
         self.setting_widgets.append(reset)
         lay.addWidget(reset)
-        lay.addStretch(1)
+        panel_lay.addStretch(1)
 
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._apply_mode())
         self._apply_mode()
@@ -3174,21 +3649,81 @@ class MainWindow(QMainWindow):
         self.backdrop_combo.setCurrentIndex({"default": 0, "custom": 1, "none": 2}.get(mode, 0))
         self.backdrop_slider.setValue(pct if pct is not None else (22 if PAL["name"] == "Dark" else 14))
         self._backdrop_opacity_set = pct is not None
-        self.backdrop_pos.setCurrentIndex(1 if str(q.value("backdropPos", "right")) == "left" else 0)
         self.backdrop_value.setText(f"{self.backdrop_slider.value()}%")
+        # Older versions stored only "left" / "right" in backdropPos.
+        pos = str(q.value("backdropPos", "bottom-right"))
+        pos = {"left": "bottom-left", "right": "bottom-right"}.get(pos, pos)
+        style = dict(BACKDROP_STYLE_DEFAULTS, position=pos)
+        raw = q.value("backdropStyle", "")
+        try:
+            saved = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            saved = {}
+        if isinstance(saved, dict):
+            style.update({k: v for k, v in saved.items() if k in BACKDROP_STYLE_DEFAULTS and k != "position"})
+        self._set_backdrop_style(style)
+
+    def _backdrop_style(self) -> dict[str, Any]:
+        return {
+            "position": self.backdrop_pos.currentData() or "bottom-right",
+            "fit": self.backdrop_fit.currentData() or "fit",
+            "size": self.backdrop_size.value(),
+            "blur": self.backdrop_blur.value(),
+            "gray": self.backdrop_gray.isChecked(),
+            "flip": self.backdrop_flip.isChecked(),
+            "area": self.backdrop_area.currentData() or "log",
+        }
+
+    def _set_backdrop_style(self, style: dict[str, Any]) -> None:
+        """Show ``style`` in the controls without triggering a repaint per control."""
+        widgets = (self.backdrop_pos, self.backdrop_fit, self.backdrop_area, self.backdrop_size,
+                   self.backdrop_blur, self.backdrop_gray, self.backdrop_flip)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            for c, key in ((self.backdrop_pos, "position"), (self.backdrop_fit, "fit"), (self.backdrop_area, "area")):
+                i = c.findData(style.get(key))
+                c.setCurrentIndex(i if i >= 0 else c.findData(BACKDROP_STYLE_DEFAULTS[key]))
+            for s, key in ((self.backdrop_size, "size"), (self.backdrop_blur, "blur")):
+                try:
+                    s.setValue(int(style.get(key, BACKDROP_STYLE_DEFAULTS[key])))
+                except (TypeError, ValueError):
+                    s.setValue(int(BACKDROP_STYLE_DEFAULTS[key]))
+            self.backdrop_gray.setChecked(str(style.get("gray")).lower() in ("true", "1"))
+            self.backdrop_flip.setChecked(str(style.get("flip")).lower() in ("true", "1"))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self.backdrop_size_value.setText(f"{self.backdrop_size.value()}%")
+        self.backdrop_blur_value.setText("Off" if self.backdrop_blur.value() == 0 else str(self.backdrop_blur.value()))
+
+    def _reset_backdrop_style(self) -> None:
+        self._set_backdrop_style(BACKDROP_STYLE_DEFAULTS)
+        self._backdrop_opacity_set = False
+        self.qsettings.remove("backdropOpacity")
+        self.backdrop_slider.blockSignals(True)
+        self.backdrop_slider.setValue(22 if PAL["name"] == "Dark" else 14)
+        self.backdrop_slider.blockSignals(False)
+        self.backdrop_value.setText(f"{self.backdrop_slider.value()}%")
+        self._apply_backdrop()
 
     def _apply_backdrop(self, persist: bool = True) -> None:
         mode = ("default", "custom", "none")[self.backdrop_combo.currentIndex()]
         pct = self.backdrop_slider.value() if self._backdrop_opacity_set else None
-        side = "left" if self.backdrop_pos.currentIndex() == 1 else "right"
-        ok = self.tabs_card.configure(mode, self._backdrop_path if mode == "custom" else "", pct, side)
+        style = self._backdrop_style()
+        side = "left" if style["position"].endswith("left") else "right"
+        ok = self.tabs_card.configure(mode, self._backdrop_path if mode == "custom" else "", pct, side, style)
         if not ok:
             self.backdrop_combo.blockSignals(True)
             self.backdrop_combo.setCurrentIndex(2)
             self.backdrop_combo.blockSignals(False)
             mode = "none"
-        self.backdrop_slider.setEnabled(mode != "none")
-        self.backdrop_pos.setEnabled(mode != "none")
+        on = mode != "none"
+        for w in (self.backdrop_slider, self.backdrop_pos, self.backdrop_fit, self.backdrop_area,
+                  self.backdrop_blur, self.backdrop_gray, self.backdrop_flip, self.backdrop_reset):
+            w.setEnabled(on)
+        self.backdrop_size.setEnabled(on and style["fit"] == "fit")
+        self.backdrop_pos.setEnabled(on and style["fit"] == "fit")
         self._backdrop_prev = self.backdrop_combo.currentIndex()
         if persist:
             self._persist_backdrop()
@@ -3200,7 +3735,9 @@ class MainWindow(QMainWindow):
         q = self.qsettings
         q.setValue("backdropMode", ("default", "custom", "none")[self.backdrop_combo.currentIndex()])
         q.setValue("backdropPath", self._backdrop_path)
-        q.setValue("backdropPos", "left" if self.backdrop_pos.currentIndex() == 1 else "right")
+        style = self._backdrop_style()
+        q.setValue("backdropPos", style["position"])
+        q.setValue("backdropStyle", json.dumps(style))
         if self._backdrop_opacity_set:
             q.setValue("backdropOpacity", self.backdrop_slider.value())
 
@@ -3223,12 +3760,13 @@ class MainWindow(QMainWindow):
     def _on_backdrop_changed(self, *_: Any) -> None:
         if self._backdrop_loading:
             return
-        is_slider = self.sender() is self.backdrop_slider
-        if is_slider:
+        sender = self.sender()
+        is_slider = isinstance(sender, QSlider)
+        if sender is self.backdrop_slider:
             self._backdrop_opacity_set = True
         self.backdrop_value.setText(f"{self.backdrop_slider.value()}%")
         self._apply_backdrop(persist=not is_slider)
-        if is_slider and not self.backdrop_slider.isSliderDown():
+        if is_slider and not sender.isSliderDown():
             self._bd_save_timer.start()  # keyboard / wheel: save shortly after the last change
 
     def set_backdrop(self, mode: str, path: str = "") -> None:

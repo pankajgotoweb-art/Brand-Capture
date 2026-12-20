@@ -148,14 +148,100 @@ class TestLoadAsinFile(unittest.TestCase):
 
 
 class TestAsinColumns(unittest.TestCase):
-    def test_asin_columns_contents(self):
-        columns = scraper_engine.ASIN_COLUMNS
-        self.assertEqual(columns[0], "Input ASIN")
-        for name in ("Pincode", "Status", "Error", "Input URL", "Title",
-                     "Current Price", "Availability", "Delivery Time", "Delivery Charge"):
-            with self.subTest(column=name):
-                self.assertIn(name, columns)
-        self.assertNotIn("Listing ASIN", columns)
+    def test_asin_columns_match_original_script(self):
+        self.assertEqual(scraper_engine.ASIN_COLUMNS, [
+            "ASIN", "Original_URL", "Current_URL", "Title", "Price", "Stock_Status",
+            "Delivery_Time", "Delivery_Price", "Pincode", "Scraped_At", "Error",
+        ])
+
+
+SAMPLE_PDP = """
+<html><body>
+<h1 id="title"><span id="productTitle">  Campus Men's  Running Shoe&nbsp;</span></h1>
+<div data-csa-c-price-to-pay="599"></div>
+<span class="apex-pricetopay-value"><span class="a-offscreen">₹1,299.00</span></span>
+<div id="twister"><li data-asin="B0CHILD001"><span class="a-price"><span class="a-offscreen">₹999.00</span></span></li></div>
+<span class="a-size-medium a-color-success primary-availability-message"> In stock </span>
+<div id="mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE">
+  <span data-csa-c-delivery-price="FREE" data-csa-c-delivery-time="Wednesday, 21 October">
+    FREE delivery <span class="a-text-bold">Wednesday, 21 October</span>.</span>
+</div>
+<a id="contextualIngressPtLink" aria-label="Deliver to PANKAJ - Delhi 110094&zwnj;">
+  <div id="contextualIngressPtLabel_deliveryShortLine"><span>Deliver to PANKAJ -&nbsp;</span><span>Delhi 110094&zwnj;</span></div>
+</a>
+</body></html>
+"""
+
+
+class TestScriptFields(unittest.TestCase):
+    def soup(self, html):
+        return scraper_engine.BeautifulSoup(html, "lxml")
+
+    def test_full_page(self):
+        fields = scraper_engine.script_fields(self.soup(SAMPLE_PDP))
+        self.assertEqual(fields, {
+            "Title": "Campus Men's Running Shoe",
+            "Price": "599.00",
+            "Stock_Status": "In stock",
+            "Delivery_Time": "Wednesday, 21 October",
+            "Delivery_Price": "FREE",
+            "Pincode": "110094",
+        })
+
+    def test_price_fallbacks(self):
+        apex = '<span class="apex-pricetopay-value"><span class="a-offscreen">₹1,299.00</span></span>'
+        self.assertEqual(scraper_engine.script_price(self.soup(apex)), "1299.00")
+        whole = ('<span class="a-price aok-align-center reinventPricePriceToPayMargin priceToPay">'
+                 '<span class="a-price-whole">2,499<span class="a-price-decimal">.</span></span>'
+                 '<span class="a-price-fraction">50</span></span>')
+        self.assertEqual(scraper_engine.script_price(self.soup(whole)), "2499.50")
+
+    def test_unavailable_and_missing(self):
+        html = ('<span class="a-size-medium a-color-base primary-availability-message">'
+                'Currently unavailable.</span>')
+        fields = scraper_engine.script_fields(self.soup(html))
+        self.assertEqual(fields["Stock_Status"], "Currently unavailable.")
+        for key in ("Title", "Price", "Delivery_Time", "Delivery_Price", "Pincode"):
+            self.assertEqual(fields[key], "N/A")
+
+    def test_add_to_cart_means_in_stock(self):
+        html = '<input id="add-to-cart-button" type="submit">'
+        self.assertEqual(scraper_engine.script_stock_status(self.soup(html)), "In Stock")
+
+
+class TestAsinWorkbook(unittest.TestCase):
+    def test_workbook_has_only_script_columns(self):
+        from openpyxl import load_workbook
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scraper = scraper_engine.AmazonScraper(
+                platform="Amazon.in", zip_code="110094", outdir=tmp,
+                asin_items=[{"ASIN": "B0ABCDEF12", "URL": "https://www.amazon.in/dp/B0ABCDEF12"},
+                            {"ASIN": "B0ABCDEF13", "URL": ""}],
+            )
+            item1, item2 = scraper.asin_items
+            details = {"Title": "Shoe", "Price": "599.00", "Current_URL": "https://www.amazon.in/dp/B0ABCDEF12"}
+            scraper.asin_rows.append(scraper._asin_row(item1, scraper._asin_url(item1), details))
+            scraper.asin_rows.append(scraper._asin_row(
+                item2, scraper._asin_url(item2), status="Failed", error="Product page did not load"))
+            path = scraper._export_asin_results("complete")
+
+            self.assertTrue(Path(path).name.startswith("amazon_scraped_data_"))
+            wb = load_workbook(path)
+            self.assertEqual(wb.sheetnames, ["Sheet1"])
+            rows = list(wb["Sheet1"].iter_rows(values_only=True))
+            wb.close()
+            self.assertEqual(list(rows[0]), scraper_engine.ASIN_COLUMNS)
+            first = dict(zip(rows[0], rows[1]))
+            self.assertEqual(first["ASIN"], "B0ABCDEF12")
+            self.assertEqual(first["Original_URL"], "https://www.amazon.in/dp/B0ABCDEF12")
+            self.assertEqual(first["Price"], "599.00")
+            self.assertEqual(first["Stock_Status"], "N/A")
+            self.assertIsNone(first["Error"])  # empty, like the script
+            second = dict(zip(rows[0], rows[2]))
+            self.assertEqual(second["Original_URL"], "https://www.amazon.in/dp/B0ABCDEF13")
+            self.assertEqual(second["Title"], "N/A")
+            self.assertEqual(second["Error"], "Product page did not load")
 
 
 class TestAsinMode(unittest.TestCase):
