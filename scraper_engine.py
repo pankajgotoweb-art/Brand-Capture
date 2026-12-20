@@ -27,9 +27,11 @@ Notes:
 
 ASIN list mode:
 - Pass ``asin_items`` (see ``parse_asin_input`` / ``load_asin_file``) to skip keyword
-  search entirely: each ASIN or product link is opened directly and its title, price,
-  stock status, delivery date, delivery charge and delivery pincode are exported to a
-  single "ASIN Details" workbook (columns: ``ASIN_COLUMNS``).
+  search entirely: each ASIN or product link is opened directly (only that page: no
+  variations are followed) and its title, price, stock status, delivery date, delivery
+  charge and delivery pincode are exported to one ``amazon_scraped_data_<time>.xlsx``
+  workbook with the same columns and values as the original amazon_v1_undetected.py
+  script (columns: ``ASIN_COLUMNS``; missing values are "N/A").
 """
 
 from __future__ import annotations
@@ -285,11 +287,13 @@ DETAIL_COLUMNS = [
     "Product URL", "Captured At",
 ]
 ASIN_MODE_LABEL = "ASIN list"
-ASIN_COLUMNS: list[str] = (
-    ["Input ASIN"]
-    + [c for c in DETAIL_COLUMNS if c != "Listing ASIN"]
-    + ["Pincode", "Input URL", "Status", "Error"]
-)
+# ASIN list output: exactly the columns of the original amazon_v1_undetected.py script.
+ASIN_COLUMNS: list[str] = [
+    "ASIN", "Original_URL", "Current_URL", "Title", "Price", "Stock_Status",
+    "Delivery_Time", "Delivery_Price", "Pincode", "Scraped_At", "Error",
+]
+ASIN_OUTPUT_PREFIX = "amazon_scraped_data"
+ASIN_NA = "N/A"
 PRICE_HEADERS = set(ROW_PRICE_COLUMNS + ROW_VALUE_COLUMNS + [
     "MRP Label", "Shipping Charge", "Price Per Unit", "Discount % Value", "Price Source",
 ])
@@ -332,6 +336,125 @@ function step(now) {
 }
 window.requestAnimationFrame(step);
 """
+
+
+# ------------------ ASIN list extraction (same rules as the script) -----------------
+def _script_clean(text: Any) -> str:
+    """Normalize whitespace and strip non-breaking spaces (clean_text in the script)."""
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", str(text).replace("‌", "").replace("\xa0", " ")).strip()
+
+
+def _script_text(node: Any) -> str:
+    return _script_clean(node.get_text(" ")) if node is not None else ""
+
+
+def _script_money(text: str) -> str:
+    return text.replace("₹", "").replace("$", "").replace(",", "").replace(" ", "").strip()
+
+
+def script_title(soup: BeautifulSoup) -> str:
+    return _script_text(soup.select_one("#productTitle")) or ASIN_NA
+
+
+def script_price(soup: BeautifulSoup) -> str:
+    # 1) data-csa-c-price-to-pay attribute
+    for el in soup.select("div[data-csa-c-price-to-pay]"):
+        val = el.get("data-csa-c-price-to-pay")
+        if val:
+            try:
+                return f"{float(val):.2f}"
+            except ValueError:
+                pass
+    # 2) apex pricetopay span (full value in a-offscreen)
+    offscreen = soup.select_one("span.apex-pricetopay-value span.a-offscreen")
+    if offscreen is not None:
+        txt = _script_text(offscreen)
+        if txt:
+            return _script_money(txt)
+    # 3) generic selectors
+    for selector in (
+        "span.a-price.aok-align-center.reinventPricePriceToPayMargin.priceToPay span.a-price-whole",
+        "span.a-price span.a-offscreen",
+        "#priceblock_ourprice",
+        "#priceblock_dealprice",
+        "span#price_inside_buybox",
+    ):
+        el = soup.select_one(selector)
+        if el is None:
+            continue
+        price = _script_money(_script_text(el))
+        if not price:
+            continue
+        price = price.rstrip(".")  # a-price-whole renders as "599."
+        if "." not in price:
+            frac = _script_text(soup.select_one("span.a-price-fraction"))
+            if frac:
+                price += "." + frac
+        return price
+    return ASIN_NA
+
+
+def script_stock_status(soup: BeautifulSoup) -> str:
+    for el in soup.select("span.primary-availability-message"):
+        text = _script_text(el)
+        if text:
+            return text
+    for el in soup.select("div#availability"):
+        text = _script_text(el)
+        if text:
+            return text
+    if soup.select("input#add-to-cart-button, button#add-to-cart-button"):
+        return "In Stock"
+    return ASIN_NA
+
+
+def script_pincode(soup: BeautifulSoup) -> str:
+    for el in soup.select("#contextualIngressPtLabel_deliveryShortLine"):
+        match = re.search(r"\b(\d{6})\b", _script_text(el))
+        if match:
+            return match.group(1)
+    for el in soup.select("#contextualIngressPtLink"):
+        match = re.search(r"\b(\d{6})\b", _script_clean(el.get("aria-label") or ""))
+        if match:
+            return match.group(1)
+    return ASIN_NA
+
+
+def script_delivery(soup: BeautifulSoup) -> tuple[str, str]:
+    """Return (delivery_time, delivery_price)."""
+    delivery_time = delivery_price = ASIN_NA
+    for el in soup.select("span[data-csa-c-delivery-time]"):
+        t = el.get("data-csa-c-delivery-time")
+        p = el.get("data-csa-c-delivery-price")
+        if t:
+            delivery_time = _script_clean(t)
+        if p:
+            delivery_price = _script_clean(p)
+        if delivery_time != ASIN_NA or delivery_price != ASIN_NA:
+            break
+    block = soup.select_one("#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE")
+    if block is not None:
+        if delivery_time == ASIN_NA:
+            bold = block.select_one("span.a-text-bold")
+            delivery_time = (_script_text(bold) if bold is not None else _script_text(block)) or ASIN_NA
+        if delivery_price == ASIN_NA and "free delivery" in _script_text(block).lower():
+            delivery_price = "FREE"
+    return delivery_time, delivery_price
+
+
+def script_fields(soup: BeautifulSoup) -> dict[str, str]:
+    """Title, Price, Stock_Status, Delivery_Time, Delivery_Price and Pincode of a product page."""
+    delivery_time, delivery_price = script_delivery(soup)
+    return {
+        "Title": script_title(soup),
+        "Price": script_price(soup),
+        "Stock_Status": script_stock_status(soup),
+        "Delivery_Time": delivery_time,
+        "Delivery_Price": delivery_price,
+        "Pincode": script_pincode(soup),
+    }
 
 
 class BrowserCrashed(RuntimeError):
@@ -2635,18 +2758,17 @@ class AmazonScraper:
                 )
         return f"{self.base}/dp/{item['ASIN']}"
 
-    def _pincode_from(self, details: dict[str, Any] | None) -> str:
-        deliver_to = str((details or {}).get("Deliver To", "") or "")
-        for source in ("deliver_to", "header"):
-            text = deliver_to if source == "deliver_to" else (self._location_text() if self.sb is not None else "")
-            if not text:
-                continue
-            if self.zip and self.normalize(self.zip) in self.normalize(text):
-                return self.zip
-            match = re.search(r"\b\d{5,6}\b", text)
-            if match:
-                return match.group(0)
-        return ""
+    def _header_pincode(self) -> str:
+        """Pincode from the header 'Deliver to' line, for pages without the buy-box link."""
+        text = self._location_text() if self.sb is not None else ""
+        match = re.search(r"\b(\d{6})\b", text or "")
+        return match.group(1) if match else ASIN_NA
+
+    def _current_url(self, fallback: str) -> str:
+        try:
+            return self.sb.get_current_url() or fallback
+        except Exception:
+            return fallback
 
     def _asin_row(
         self,
@@ -2656,19 +2778,16 @@ class AmazonScraper:
         status: str = "OK",
         error: str = "",
     ) -> dict[str, Any]:
-        row: dict[str, Any] = {column: "" for column in ASIN_COLUMNS}
-        if details:
-            for column in DETAIL_COLUMNS:
-                if column in row:
-                    row[column] = details.get(column, "")
-            row["Pincode"] = self._pincode_from(details)
-        else:
-            row["Product URL"] = url
-            row["Captured At"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        row["Input ASIN"] = item.get("ASIN", "")
-        row["Input URL"] = item.get("URL") or url
-        row["Status"] = status
+        """One output row in the script's format. ``Status`` is internal and is not exported."""
+        row: dict[str, Any] = {column: ASIN_NA for column in ASIN_COLUMNS}
+        for column, value in (details or {}).items():
+            if column in row and value not in (None, ""):
+                row[column] = value
+        row["ASIN"] = item.get("ASIN", "")
+        row["Original_URL"] = item.get("URL") or url
+        row["Scraped_At"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         row["Error"] = error
+        row["Status"] = status
         return row
 
     def _asin_counts(self) -> tuple[int, int]:
@@ -2695,14 +2814,17 @@ class AmazonScraper:
         self.maybe_hover(("#productTitle", "#landingImage", "#imgTagWrapperId"))
         self.human_scroll(steps=random.randint(1, 3))
         html = self.page_source()
-        details = self.page_details(BeautifulSoup(html, "lxml"), html, asin)
-        status = "OK" if (details.get("Title") or details.get("Current Price")) else "No data"
+        details: dict[str, Any] = script_fields(BeautifulSoup(html, "lxml"))
+        details["Current_URL"] = self._current_url(url)
+        if details["Pincode"] == ASIN_NA:
+            details["Pincode"] = self._header_pincode()
+        status = "OK" if (details["Title"] != ASIN_NA or details["Price"] != ASIN_NA) else "No data"
         row = self._asin_row(item, url, details, status=status)
         bits = " · ".join(b for b in (
-            details.get("Current Price") and f"price {details['Current Price']}",
-            details.get("Availability"),
-            details.get("Delivery Time") and f"delivery {details['Delivery Time']}",
-            row.get("Pincode") and f"pincode {row['Pincode']}",
+            details["Price"] != ASIN_NA and f"price {details['Price']}",
+            details["Stock_Status"] != ASIN_NA and details["Stock_Status"],
+            details["Delivery_Time"] != ASIN_NA and f"delivery {details['Delivery_Price']} {details['Delivery_Time']}",
+            row["Pincode"] != ASIN_NA and f"pincode {row['Pincode']}",
         ) if b)
         if status == "OK":
             self.log(f"Captured {asin}{': ' + bits if bits else ''}", "success")
@@ -2769,7 +2891,7 @@ class AmazonScraper:
                 consecutive_failures = 0
 
             if n % CHECKPOINT_EVERY == 0 and self.asin_rows:
-                self._xlsx({"ASIN details - checkpoint": self.asin_rows}, "ASIN_Capture_checkpoint", keyword="ASIN_list")
+                self._asin_xlsx(f"{ASIN_OUTPUT_PREFIX}_checkpoint")
             ok_count, bad_count = self._asin_counts()
             self.progress(
                 "Reading product pages",
@@ -2779,12 +2901,52 @@ class AmazonScraper:
             )
             self.maybe_take_break()
 
+    def _asin_xlsx(self, prefix: str) -> str:
+        """Write the ASIN rows like the script's pandas ``to_excel``: one plain "Sheet1",
+        bold bordered header, the script's columns only."""
+        if not self.asin_rows:
+            return ""
+        path = os.path.join(self.outdir, f"{prefix}_{self.timestamp}.xlsx")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Sheet1"
+        ws.append(ASIN_COLUMNS)
+        header_border = Border(*(Side(style="thin"),) * 4)
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+            cell.border = header_border
+            cell.alignment = Alignment(horizontal="center", vertical="top")
+        for row in self.asin_rows:
+            ws.append([self._excel_value(row.get(column, ASIN_NA)) for column in ASIN_COLUMNS])
+        tmp_path = path + ".tmp"
+        try:
+            wb.save(tmp_path)
+            try:
+                os.replace(tmp_path, path)
+            except PermissionError:
+                alt = path[:-5] + f"_{datetime.now().strftime('%H%M%S')}.xlsx"
+                os.replace(tmp_path, alt)
+                self.log(f"'{os.path.basename(path)}' is open or locked; saved as {os.path.basename(alt)} instead.", "warning")
+                path = alt
+        except Exception as exc:
+            self.log(f"Could not save Excel file {path}: {exc}", "error")
+            return ""
+        finally:
+            wb.close()
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        self.log(f"Excel saved: {path}", "success")
+        return path
+
     def _export_asin_results(self, status: str) -> str:
         if not self.asin_rows:
             self.log("No ASIN rows were captured; skipping Excel export.", "warning")
             return ""
-        prefix = "ASIN_Capture" if status == "complete" else "ASIN_Capture_partial"
-        path = self._xlsx({"ASIN Details": self.asin_rows}, prefix, keyword="ASIN_list")
+        prefix = ASIN_OUTPUT_PREFIX if status == "complete" else f"{ASIN_OUTPUT_PREFIX}_partial"
+        path = self._asin_xlsx(prefix)
         if not path:
             return ""
         ok_count, bad_count = self._asin_counts()

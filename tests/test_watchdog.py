@@ -161,7 +161,7 @@ class TestHungBrowserStep(WatchdogTestCase):
         result = self.call_with_deadline(lambda: scraper.run(pages=1))
 
         self.assertEqual(result["value"]["status"], "cancelled")
-        partial = list(Path(self.tmp.name).glob("ASIN_Capture_partial_*.xlsx"))
+        partial = list(Path(self.tmp.name).glob("amazon_scraped_data_partial_*.xlsx"))
         self.assertEqual(len(partial), 1, "Stop should still write the partial workbook")
 
 
@@ -212,7 +212,7 @@ class TestRestartAndResume(WatchdogTestCase):
         self.assertEqual(summary["status"], "complete")
         self.assertEqual(summary["browser_restarts"], 1)
         self.assertEqual(len(self.sessions), 2)
-        self.assertEqual([r["Input ASIN"] for r in scraper.asin_rows], ASINS)
+        self.assertEqual([r["ASIN"] for r in scraper.asin_rows], ASINS)
 
     def test_occasional_hangs_do_not_use_up_restart_budget(self):
         # A 15,000-product run can hit several unrelated hangs; each one after
