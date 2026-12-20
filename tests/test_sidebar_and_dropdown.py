@@ -54,7 +54,7 @@ class SidebarAndDropdownTest(unittest.TestCase):
         for _ in range(10):
             self.app.processEvents()
 
-    def scroll_area(self) -> QScrollArea:
+    def scroll_area(self):
         sa = self.w.mode_combo
         while not isinstance(sa, QScrollArea):
             sa = sa.parentWidget()
